@@ -1,0 +1,71 @@
+name: audio-normalizer
+title: Audio Normalizer
+version: '4.5.3'
+summary: Normalize audio loudness and convert formats
+description: |
+  Normalize music tracks to a target LUFS loudness and true-peak level. Convert between FLAC, WAV, MP3, AAC and OGG, edit artist and title tags, and find or select album artwork.
+
+  Proudly made by Daniel Moldovan, aka [RO]Daniel, from Brasov-Romania.
+license: GPL-3.0-only
+base: core24
+confinement: strict
+grade: stable
+icon: snap/gui/audio-normalizer.png
+contact: rodanielapps@yahoo.com
+donation: https://www.paypal.me/danielmoldovanapps
+website: https://github.com/danielmoldovanapps/audio-normalizer
+source-code: https://github.com/danielmoldovanapps/audio-normalizer
+issues: https://github.com/danielmoldovanapps/audio-normalizer/issues
+
+apps:
+  audio-normalizer:
+    command: bin/audio-normalizer
+    plugs:
+      - home
+      - removable-media
+      - network
+      - x11
+      - wayland
+      - desktop
+      - desktop-legacy
+
+parts:
+  audio-normalizer:
+    plugin: dump
+    source: .
+    stage-packages:
+      - python3
+      - python3-tk
+      - ffmpeg
+      - flac
+      - libxft2
+      - libxrender1
+      - libx11-6
+      - libxss1
+      - xdg-utils
+    override-build: |
+      craftctl default
+      find "$CRAFT_PART_INSTALL" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+      install -d "$CRAFT_PART_INSTALL/bin" \
+        "$CRAFT_PART_INSTALL/usr/share/audio-normalizer/icons" \
+        "$CRAFT_PART_INSTALL/usr/share/audio-normalizer/crypto-donations" \
+        "$CRAFT_PART_INSTALL/usr/share/applications" \
+        "$CRAFT_PART_INSTALL/usr/share/metainfo"
+      install -m 755 audio_normalizer.py "$CRAFT_PART_INSTALL/usr/share/audio-normalizer/"
+      install -m 644 app_paths.py legal_ui.py "$CRAFT_PART_INSTALL/usr/share/audio-normalizer/"
+      install -m 644 LICENSE COPYRIGHT THIRD-PARTY-NOTICES.txt README.md CHANGELOG.md \
+        "$CRAFT_PART_INSTALL/usr/share/audio-normalizer/"
+      install -m 644 donation-qr.png "$CRAFT_PART_INSTALL/usr/share/audio-normalizer/"
+      cp -a crypto-donations/. "$CRAFT_PART_INSTALL/usr/share/audio-normalizer/crypto-donations/"
+      install -m 644 icons/audio-normalizer.svg "$CRAFT_PART_INSTALL/usr/share/audio-normalizer/icons/"
+      install -m 644 icons/audio-normalizer.png "$CRAFT_PART_INSTALL/usr/share/audio-normalizer/icons/"
+      install -m 644 audio-normalizer.desktop "$CRAFT_PART_INSTALL/usr/share/applications/"
+      install -m 644 metainfo/org.lufsnormalizer.LufsNormalizer.metainfo.xml \
+        "$CRAFT_PART_INSTALL/usr/share/metainfo/"
+      cat > "$CRAFT_PART_INSTALL/bin/audio-normalizer" <<'EOF'
+      #!/bin/sh
+      set -eu
+      export AUDIO_NORMALIZER_SYSTEM_PATH="$PATH"
+      exec "$SNAP/usr/bin/python3" "$SNAP/usr/share/audio-normalizer/audio_normalizer.py" "$@"
+      EOF
+      chmod 755 "$CRAFT_PART_INSTALL/bin/audio-normalizer"

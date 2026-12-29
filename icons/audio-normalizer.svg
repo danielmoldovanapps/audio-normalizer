@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="case" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3b2b20"/>
+      <stop offset="1" stop-color="#17110d"/>
+    </linearGradient>
+    <linearGradient id="brass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#e1bf75"/>
+      <stop offset="0.5" stop-color="#9a7136"/>
+      <stop offset="1" stop-color="#4e3518"/>
+    </linearGradient>
+    <radialGradient id="face" cx="50%" cy="45%" r="65%">
+      <stop offset="0" stop-color="#fff3ce"/>
+      <stop offset="0.78" stop-color="#ead7a8"/>
+      <stop offset="1" stop-color="#b69a63"/>
+    </radialGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-opacity="0.45"/>
+    </filter>
+  </defs>
+  <rect x="22" y="22" width="468" height="468" rx="54" fill="url(#case)" stroke="#0b0806" stroke-width="12" filter="url(#shadow)"/>
+  <rect x="48" y="48" width="416" height="416" rx="40" fill="#17110d" stroke="url(#brass)" stroke-width="10"/>
+  <path d="M82 345 A174 174 0 0 1 430 345 L430 392 Q256 454 82 392 Z" fill="url(#face)" stroke="#2a2118" stroke-width="7"/>
+  <!-- scale -->
+  <path d="M105 342 A153 153 0 0 1 407 342" fill="none" stroke="#35633a" stroke-width="18" stroke-linecap="round" stroke-dasharray="6 15"/>
+  <path d="M306 224 A153 153 0 0 1 407 342" fill="none" stroke="#d49a35" stroke-width="18" stroke-linecap="round" stroke-dasharray="6 15"/>
+  <path d="M378 288 A153 153 0 0 1 407 342" fill="none" stroke="#9c2e27" stroke-width="18" stroke-linecap="round" stroke-dasharray="6 15"/>
+  <g stroke="#33291e" stroke-width="5" stroke-linecap="round">
+    <path d="M105 342 l-18 -3"/><path d="M115 306 l-17 -6"/><path d="M132 272 l-15 -9"/><path d="M155 242 l-13 -12"/>
+    <path d="M184 218 l-9 -16"/><path d="M217 201 l-5 -18"/><path d="M256 196 l0 -18"/><path d="M295 201 l5 -18"/>
+    <path d="M328 218 l9 -16"/><path d="M357 242 l13 -12"/><path d="M380 272 l15 -9"/><path d="M397 306 l17 -6"/>
+  </g>
+  <g fill="#2b2117" font-family="Georgia,serif" font-size="25" text-anchor="middle">
+    <text x="108" y="374">-20</text><text x="151" y="337">-10</text><text x="205" y="311">-5</text>
+    <text x="256" y="301">0</text><text x="308" y="311">+3</text><text x="362" y="337">+5</text><text x="405" y="374">+8</text>
+  </g>
+  <text x="256" y="265" fill="#3a2b1d" font-family="Georgia,serif" font-weight="bold" font-size="38" text-anchor="middle">VU</text>
+  <text x="256" y="286" fill="#5b4329" font-family="Georgia,serif" font-size="14" letter-spacing="4" text-anchor="middle">AUDIO</text>
+  <!-- needle -->
+  <path d="M256 382 L326 226 Q330 216 337 220 L341 224 L267 385 Z" fill="#8e2722" stroke="#401511" stroke-width="3"/>
+  <circle cx="256" cy="382" r="23" fill="url(#brass)" stroke="#21170e" stroke-width="7"/>
+  <circle cx="256" cy="382" r="8" fill="#18120d"/>
+  <rect x="132" y="407" width="248" height="28" rx="14" fill="#1b1510" stroke="#8e6a36" stroke-width="3"/>
+  <text x="256" y="427" fill="#e2c987" font-family="Georgia,serif" font-size="15" letter-spacing="3" text-anchor="middle">DANIEL AUDIO</text>
+</svg>

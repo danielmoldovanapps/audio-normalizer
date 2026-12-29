@@ -1,0 +1,21 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 Daniel Moldovan aka [RO]Daniel
+set -eu
+APP_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+export AUDIO_NORMALIZER_SYSTEM_PATH="$PATH"
+if [ -x "$APP_ROOT/runtime/python/bin/python3" ]; then
+ export PYTHONHOME="$APP_ROOT/runtime/python"
+ export PYTHONNOUSERSITE=1
+ if [ -d "$APP_ROOT/runtime/python/share/tcltk/tk8.6" ]; then
+  export TCL_LIBRARY="$APP_ROOT/runtime/python/share/tcltk/tcl8.6"
+  export TK_LIBRARY="$APP_ROOT/runtime/python/share/tcltk/tk8.6"
+ else
+  export TCL_LIBRARY="$APP_ROOT/runtime/python/lib/tcl9.0"
+  export TK_LIBRARY="$APP_ROOT/runtime/python/lib/tk9.0"
+ fi
+ export LD_LIBRARY_PATH="$APP_ROOT/runtime/tools/lib:$APP_ROOT/runtime/python/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+ export PATH="$APP_ROOT/runtime/tools/bin:$PATH"
+ exec "$APP_ROOT/runtime/python/bin/python3" "$APP_ROOT/audio_normalizer.py" "$@"
+fi
+exec python3 "$APP_ROOT/audio_normalizer.py" "$@"

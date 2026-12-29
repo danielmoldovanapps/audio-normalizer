@@ -1,0 +1,10 @@
+Audio Normalizer 4.5.2 — same-as-source output controls fix
+
+Problem: disabling Same as source only restored some comboboxes on uncheck.
+Fix: update_export now recalculates the state of all six output comboboxes each time.
+Format, Sample Rate, Channels are always re-enabled when unchecked.
+Bit Depth, Bitrate, FLAC Compression are enabled when the selected output format supports them.
+Version remains 4.5.2; existing artwork, metadata and processing logic unchanged.
+
+Tested: GUI with xvfb-run, 5 output formats, 30 toggles; all combobox states correct.
+Flatpak: build kit only; no prebuilt/verified .flatpak generated on this host.

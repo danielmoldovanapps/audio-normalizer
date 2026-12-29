@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.lufsnormalizer.LufsNormalizer</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <name>Audio Normalizer</name>
+  <summary>Normalize audio loudness and convert formats</summary>
+  <description>
+    <p>Normalize music tracks to a target LUFS loudness and true-peak level. Convert between FLAC, WAV, MP3, AAC and OGG, edit artist and title tags, and find or select album artwork.</p>
+    <p>Proudly made by Daniel Moldovan, aka [RO]Daniel, from Brasov-Romania.</p>
+  </description>
+  <developer id="org.lufsnormalizer">
+    <name>Daniel Moldovan aka [RO]Daniel</name>
+  </developer>
+  <launchable type="desktop-id">audio-normalizer.desktop</launchable>
+  <icon type="stock">audio-normalizer</icon>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+  </categories>
+  <keywords>
+    <keyword>audio</keyword>
+    <keyword>normalization</keyword>
+    <keyword>LUFS</keyword>
+    <keyword>loudness</keyword>
+    <keyword>FLAC</keyword>
+  </keywords>
+  <url type="homepage">https://github.com/danielmoldovanapps/audio-normalizer</url>
+  <url type="bugtracker">https://github.com/danielmoldovanapps/audio-normalizer/issues</url>
+  <url type="vcs-browser">https://github.com/danielmoldovanapps/audio-normalizer</url>
+  <update_contact>rodanielapps@yahoo.com</update_contact>
+  <provides>
+    <binary>audio-normalizer</binary>
+  </provides>
+  <releases>
+    <release version="4.5.3" date="2026-12-29" />
+  </releases>
+</component>

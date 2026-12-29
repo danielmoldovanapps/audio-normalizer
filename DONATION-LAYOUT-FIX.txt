@@ -1,0 +1,6 @@
+4.5.2 donation layout fix
+- Removed duplicate non-selectable crypto address text.
+- Kept one selectable read-only Entry and its Copy address button.
+- About/Donate opens maximized with a full-screen geometry fallback.
+- Continue to normalizer button remains at the bottom.
+No audio processing changes.

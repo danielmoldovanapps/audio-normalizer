@@ -1,0 +1,1 @@
+4.5.2 crypto donation fields: address is inserted directly into a readonly Tk Entry and repeated as visible text, avoiding Tkinter StringVar garbage collection. All wallet addresses and QR assets unchanged.

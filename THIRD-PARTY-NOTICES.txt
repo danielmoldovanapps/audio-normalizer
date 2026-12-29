@@ -1,0 +1,23 @@
+Python and Tk/Tcl retain their upstream licenses and copyrights.
+https://www.python.org/ and https://github.com/astral-sh/python-build-standalone
+
+FFmpeg and its codec libraries are independently licensed components. See the
+bundled FFmpeg COPYING files and build configuration. GPL builds are used.
+https://ffmpeg.org/ and https://johnvansickle.com/ffmpeg/
+
+FLAC / metaflac and libogg retain their upstream GPL/BSD-style licenses.
+See runtime notices included with the binary packages.
+https://xiph.org/flac/ and https://xiph.org/ogg/
+
+The AppImage type-2 runtime is MIT licensed.
+https://github.com/AppImage/type2-runtime
+
+Flatpak's shared runtime and dependencies retain their own licenses.
+Redistributors must meet applicable third-party notice, corresponding-source
+and other distribution requirements. This source ZIP contains the application
+and build scripts, not the complete upstream source of separately supplied
+interpreter, codec tools and OS libraries.
+
+The PayPal donation QR was supplied by Daniel Moldovan. PayPal's branding
+and trademarks retain their respective rights. All artwork retrieved by the
+application from external providers remains subject to its original rights.
