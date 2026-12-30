@@ -15,7 +15,7 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-tk ffmpeg flac libogg0 squashfs-tools flatpak xvfb desktop-file-utils
+          sudo apt-get install -y python3-tk ffmpeg flac libogg0 squashfs-tools xvfb desktop-file-utils
       - name: Tests
         run: |
           for t in tests/test_*.py; do
@@ -61,12 +61,10 @@ jobs:
           PYTHONHOME="$ROOT" LD_LIBRARY_PATH="$ROOT/lib" \
           TCL_LIBRARY="$ROOT/lib/tcl9.0" TK_LIBRARY="$ROOT/lib/tk9.0" \
             xvfb-run -a "$ROOT/bin/python3" -c 'import tkinter; tkinter.Tk().destroy()'
-      - name: Build Flatpak
-        run: /usr/bin/python3 build-flatpak.py --appdir out/app/build/AudioNormalizer.AppDir --output out/flatpak
       - name: Collect files
         run: |
           mkdir dist
-          cp out/deb/*.deb out/app/*.AppImage out/flatpak/*.flatpak dist/
+          cp out/deb/*.deb out/app/*.AppImage dist/
       - uses: actions/upload-artifact@v4
         with:
           name: linux-packages

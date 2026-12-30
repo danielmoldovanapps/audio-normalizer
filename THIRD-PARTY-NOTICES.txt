@@ -3,7 +3,7 @@ https://www.python.org/ and https://github.com/astral-sh/python-build-standalone
 
 FFmpeg and its codec libraries are independently licensed components. See the
 bundled FFmpeg COPYING files and build configuration. GPL builds are used.
-https://ffmpeg.org/ and https://johnvansickle.com/ffmpeg/
+https://ffmpeg.org/ and https://github.com/BtbN/FFmpeg-Builds
 
 FLAC / metaflac and libogg retain their upstream GPL/BSD-style licenses.
 See runtime notices included with the binary packages.

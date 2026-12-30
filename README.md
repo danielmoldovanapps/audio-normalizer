@@ -94,4 +94,4 @@ Automatic artwork lookup first searches for the complete "Artist - Title" taken 
 
 ## Automated builds
 
-The GitHub Actions workflow `.github/workflows/build.yml` builds the .deb, AppImage, Flatpak and Snap. Run it from the Actions tab, or push a `v*` tag to also create a draft release.
+The GitHub Actions workflow `.github/workflows/build.yml` builds the .deb, AppImage and Snap. Run it from the Actions tab, or push a `v*` tag to also create a draft release.
