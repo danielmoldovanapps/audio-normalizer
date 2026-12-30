@@ -3,6 +3,9 @@
 **Proudly made by Daniel Moldovan, aka [RO]Daniel, from Brasov-Romania.**  
 Contact: rodanielapps@yahoo.com
 
+## Screenshots
+![Audio Normalizer](Screenshot%20From%202026-12-30%2012-30-21.png)
+
 Normalize music tracks to a target LUFS loudness and true-peak level. Convert between FLAC, WAV, MP3, AAC and OGG, edit artist and title tags, and find or select album, single and artist artwork. The app first searches for artwork by "Artist - Title", then lets you search by album, by artist or by your own words, choose a local image or skip. The application is licensed under GPL-3.0-only.
 Donations are entirely optional:
 https://www.paypal.me/danielmoldovanapps
