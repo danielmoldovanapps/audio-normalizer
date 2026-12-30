@@ -19,5 +19,11 @@ and build scripts, not the complete upstream source of separately supplied
 interpreter, codec tools and OS libraries.
 
 The PayPal donation QR was supplied by Daniel Moldovan. PayPal's branding
-and trademarks retain their respective rights. All artwork retrieved by the
-application from external providers remains subject to its original rights.
+and trademarks retain their respective rights.
+
+Artist-image discovery services used by the application:
+- DuckDuckGo Images: search result discovery; image files remain hosted by their respective sites.
+- Openverse API: indexes openly licensed media; each result may include source and licence metadata.
+- Wikimedia Commons Action API: searches Commons files; each file retains its own licence and attribution requirements.
+
+Apple's iTunes Search API is used only to identify the exact track's album or single metadata; it is not used as an image provider. Image-search queries target the matched artist and release name/type. When Apple has no album match, the MusicBrainz web service is queried with the artist and track title to identify the album. The user can also search by artist, type a search or choose a local image.

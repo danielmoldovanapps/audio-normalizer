@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="UTF-8"?>
+<?xml version='1.0' encoding='utf-8'?>
 <component type="desktop-application">
   <id>org.lufsnormalizer.LufsNormalizer</id>
   <metadata_license>CC0-1.0</metadata_license>
@@ -6,7 +6,7 @@
   <name>Audio Normalizer</name>
   <summary>Normalize audio loudness and convert formats</summary>
   <description>
-    <p>Normalize music tracks to a target LUFS loudness and true-peak level. Convert between FLAC, WAV, MP3, AAC and OGG, edit artist and title tags, and find or select album artwork.</p>
+    <p>Normalize music tracks to a target LUFS loudness and true-peak level. Convert between FLAC, WAV, MP3, AAC and OGG, edit artist and title tags, and find and confirm album, single and artist artwork.</p>
     <p>Proudly made by Daniel Moldovan, aka [RO]Daniel, from Brasov-Romania.</p>
   </description>
   <developer id="org.lufsnormalizer">
@@ -33,6 +33,6 @@
     <binary>audio-normalizer</binary>
   </provides>
   <releases>
-    <release version="4.5.3" date="2026-12-29" />
+    <release version="4.5.5" date="2026-12-30" />
   </releases>
 </component>

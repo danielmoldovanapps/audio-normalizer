@@ -4,7 +4,7 @@
 """Export a Flatpak from the AppDir produced by build.py."""
 from pathlib import Path
 import argparse,shutil,subprocess
-VERSION='4.5.3';APP_ID='org.lufsnormalizer.LufsNormalizer'
+VERSION='4.5.5';APP_ID='org.lufsnormalizer.LufsNormalizer'
 SRC=Path(__file__).resolve().parent
 p=argparse.ArgumentParser(description=__doc__)
 p.add_argument('--appdir',type=Path,required=True)
@@ -29,8 +29,8 @@ shutil.copyfile(SRC/'icons/audio-normalizer.svg',icons/(APP_ID+'.svg'))
 <metadata_license>CC0-1.0</metadata_license><project_license>GPL-3.0-only</project_license>
 <developer id="org.lufsnormalizer"><name>Daniel Moldovan aka [RO]Daniel</name></developer>
 <launchable type="desktop-id">{APP_ID}.desktop</launchable>
-<description><p>Normalize music tracks to a target LUFS loudness and true-peak level. Convert between FLAC, WAV, MP3, AAC and OGG, edit artist and title tags, and find or select album artwork.</p><p>Proudly made by Daniel Moldovan, aka [RO]Daniel, from Brasov-Romania.</p></description>
-<releases><release version="{VERSION}" date="2026-12-29"/></releases><content_rating type="oars-1.1"/>
+<description><p>Normalize music tracks to a target LUFS loudness and true-peak level. Convert between FLAC, WAV, MP3, AAC and OGG, edit artist and title tags, and identify a track's album or single and search for its cover, with artist-only and manual fallbacks.</p><p>Proudly made by Daniel Moldovan, aka [RO]Daniel, from Brasov-Romania.</p></description>
+<releases><release version="{VERSION}" date="2026-12-30"/></releases><content_rating type="oars-1.1"/>
 </component>''')
 (build/'metadata').write_text(f'[Application]\nname={APP_ID}\nruntime=org.freedesktop.Platform/x86_64/25.08\nsdk=org.freedesktop.Sdk/x86_64/25.08\n')
 subprocess.run([a.flatpak,'build-finish','--command=audio-normalizer','--socket=x11','--share=network','--filesystem=host',str(build)],check=True)

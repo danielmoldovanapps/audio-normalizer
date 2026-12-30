@@ -7,6 +7,7 @@ import os
 import re
 import json
 import threading
+from concurrent.futures import ThreadPoolExecutor
 import subprocess
 import shutil
 import urllib.parse
@@ -45,14 +46,11 @@ INPUT_EXTS = {
     ".wma"
 }
 
-ITUNES_API = "https://itunes.apple.com/search"
-ITUNES_LIMIT = 50
-
 HTTP_TIMEOUT = 20
 
 USER_AGENT = (
-    "Audio-Normalizer/4.5.3 "
-    "(audio artwork lookup)"
+    "Audio-Normalizer/4.5.5 "
+    "(https://github.com/danielmoldovanapps/audio-normalizer; rodanielapps@yahoo.com)"
 )
 
 
@@ -726,46 +724,142 @@ def artwork_temp_dir():
 
 
 def artist_artwork_cache_dir():
-    """Persistent per-user cache for artwork selected manually by artist."""
-    path = os.path.join(
-        str(app_cache_dir()), "artist-artwork"
-    )
+    """Persistent per-user cache for confirmed artist artwork."""
+    path = os.path.join(str(app_cache_dir()), "artist-artwork")
     os.makedirs(path, exist_ok=True)
     return path
 
 
-def artist_artwork_cache_path(artist):
-    if not artist or not artist.strip():
+def primary_artist_name(artist):
+    """Drop an explicit featured-artist suffix without breaking real band names."""
+    if not artist:
+        return ""
+    text = str(artist).strip()
+    # Do not split on commas, ampersands or the word "and": those are part of
+    # legitimate artist names such as "Earth, Wind & Fire" and "Simon & Garfunkel".
+    return re.split(
+        r"\s+(?:feat\.?|ft\.?|featuring|with|vs\.?)\s+",
+        text, maxsplit=1, flags=re.I)[0].strip() or text
+
+
+def _legacy_artist_artwork_key(artist):
+    """Return the pre-accent-folding cache key for backward compatibility."""
+    artist = primary_artist_name(artist)
+    if not artist:
         return None
     normalized = unicodedata.normalize("NFKC", artist).casefold()
     normalized = re.sub(r"\s+", " ", normalized).strip()
-    key = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def _artist_artwork_key(artist):
+    """Canonical artist key; accents/case/spacing differences share one cache."""
+    artist = primary_artist_name(artist)
+    if not artist:
+        return None
+    normalized = unicodedata.normalize("NFKD", artist)
+    normalized = "".join(ch for ch in normalized if not unicodedata.combining(ch))
+    normalized = unicodedata.normalize("NFKC", normalized).casefold()
+    normalized = re.sub(r"\s+", " ", normalized).strip()
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def artist_artwork_cache_metadata_path(artist):
+    key = _artist_artwork_key(artist)
+    if not key:
+        return None
+    return os.path.join(artist_artwork_cache_dir(), key + ".json")
+
+
+def load_artist_artwork_cache_metadata(artist):
+    path = artist_artwork_cache_metadata_path(artist)
+    if not path or not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError, json.JSONDecodeError):
+        return {}
+
+
+def artist_artwork_cache_path(artist):
+    key = _artist_artwork_key(artist)
+    if not key:
+        return None
+    # Reuse only a portrait explicitly confirmed as an artist image.
+    # Also look for the old accent-sensitive key so caches created for
+    # "Valcea" and "Vâlcea" remain usable after the normalization change.
     directory = artist_artwork_cache_dir()
-    for suffix in (".jpg", ".png"):
-        path = os.path.join(directory, key + suffix)
-        if os.path.isfile(path) and os.path.getsize(path) >= 1024:
+    keys = [key]
+    legacy_key = _legacy_artist_artwork_key(artist)
+    if legacy_key and legacy_key not in keys:
+        keys.append(legacy_key)
+    # The old key was accent-sensitive, so the spelling in the current track
+    # tags may not be sufficient to reconstruct an older accented cache name.
+    # Search the small metadata directory for a confirmed equivalent artist.
+    try:
+        metadata_files = [name for name in os.listdir(directory) if name.endswith(".json")]
+    except OSError:
+        metadata_files = []
+    for name in metadata_files:
+        stem = name[:-5]
+        if stem in keys:
+            continue
+        try:
+            with open(os.path.join(directory, name), "r", encoding="utf-8") as f:
+                saved_metadata = json.load(f)
+            saved_artist = saved_metadata.get("artist", "") if isinstance(saved_metadata, dict) else ""
+            if (saved_metadata.get("artist_confirmed_by_user") is True
+                    and saved_artist and _artist_artwork_key(saved_artist) == key):
+                keys.append(stem)
+        except (OSError, ValueError, json.JSONDecodeError, TypeError):
+            continue
+    for candidate_key in keys:
+        metadata_path = os.path.join(directory, candidate_key + ".json")
+        try:
+            with open(metadata_path, "r", encoding="utf-8") as f:
+                metadata = json.load(f)
+        except (OSError, ValueError, json.JSONDecodeError):
+            metadata = {}
+        if not isinstance(metadata, dict) or metadata.get("artist_confirmed_by_user") is not True:
+            continue
+        for suffix in (".jpg", ".png"):
+            path = os.path.join(directory, candidate_key + suffix)
+            if not os.path.isfile(path) or os.path.getsize(path) < 1024:
+                continue
             try:
                 with open(path, "rb") as f:
                     data = f.read(16)
-                if is_jpeg(data) or is_png(data):
-                    return path
+                if not (is_jpeg(data) or is_png(data)):
+                    continue
+                if candidate_key != key:
+                    # Migrate the old entry to the accent-insensitive canonical key.
+                    new_path = os.path.join(directory, key + suffix)
+                    new_metadata = os.path.join(directory, key + ".json")
+                    if not os.path.exists(new_path):
+                        shutil.copy2(path, new_path)
+                    if not os.path.exists(new_metadata):
+                        with open(new_metadata + ".tmp", "w", encoding="utf-8") as f:
+                            json.dump(metadata, f, ensure_ascii=False, indent=2)
+                        os.replace(new_metadata + ".tmp", new_metadata)
+                    return new_path if os.path.isfile(new_path) else path
+                return path
             except OSError:
-                pass
+                continue
     return None
 
 
-def cache_manual_artist_artwork(artist, image_path):
-    """Save a chosen image for future tracks credited to this artist."""
-    if not artist or not image_path:
+def cache_manual_artist_artwork(artist, image_path, metadata=None):
+    """Save confirmed artist artwork and optional source/licence information."""
+    key = _artist_artwork_key(artist)
+    if not key or not image_path:
         return None
     try:
         with open(image_path, "rb") as f:
             data = f.read()
         if not (is_jpeg(data) or is_png(data)) or len(data) < 1024:
             return None
-        normalized = unicodedata.normalize("NFKC", artist).casefold()
-        normalized = re.sub(r"\s+", " ", normalized).strip()
-        key = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
         suffix = ".jpg" if is_jpeg(data) else ".png"
         directory = artist_artwork_cache_dir()
         target = os.path.join(directory, key + suffix)
@@ -773,15 +867,71 @@ def cache_manual_artist_artwork(artist, image_path):
         with open(temporary, "wb") as f:
             f.write(data)
         os.replace(temporary, target)
-        # Remove an older cache entry if its format changed.
         other = os.path.join(directory, key + (".png" if suffix == ".jpg" else ".jpg"))
         try:
             os.remove(other)
         except OSError:
             pass
+
+        metadata_path = os.path.join(directory, key + ".json")
+        if metadata:
+            metadata = dict(metadata)
+            metadata.setdefault("artist", primary_artist_name(artist))
+            with open(metadata_path + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(metadata, f, ensure_ascii=False, indent=2)
+            os.replace(metadata_path + ".tmp", metadata_path)
+        else:
+            # A user-selected replacement must not retain stale previous source credits.
+            try:
+                os.remove(metadata_path)
+            except OSError:
+                pass
         return target
-    except (OSError, ValueError):
+    except (OSError, ValueError, TypeError):
         return None
+
+
+def prepare_artist_artwork_file(ffmpeg_path, source_path, max_dimension=500):
+    """Create a bounded-size copy without stretching or upscaling."""
+    try:
+        with open(source_path, "rb") as f:
+            header = f.read(16)
+        if is_jpeg(header):
+            suffix = ".jpg"
+        elif is_png(header):
+            suffix = ".png"
+        else:
+            return source_path
+
+        fd, output_path = tempfile.mkstemp(
+            prefix="audio_normalizer_artist_",
+            suffix=suffix,
+            dir=artwork_temp_dir(),
+        )
+        os.close(fd)
+        vf = (
+            f"scale=w='min({int(max_dimension)},iw)':"
+            f"h='min({int(max_dimension)},ih)':force_original_aspect_ratio=decrease"
+        )
+        command = [
+            ffmpeg_path, "-hide_banner", "-loglevel", "error", "-y",
+            "-i", source_path, "-vf", vf, "-frames:v", "1",
+        ]
+        if suffix == ".jpg":
+            command += ["-q:v", "3"]
+        else:
+            command += ["-compression_level", "9"]
+        command.append(output_path)
+        rc, _raw = run_cmd(command)
+        if rc == 0 and os.path.isfile(output_path) and os.path.getsize(output_path) >= 1024:
+            return output_path
+        try:
+            os.remove(output_path)
+        except OSError:
+            pass
+    except (OSError, ValueError, TypeError):
+        pass
+    return source_path
 
 
 def artwork_temp_file(data):
@@ -832,583 +982,35 @@ def remove_temporary_artwork(path):
 
 
 # ============================================================
-# ITUNES / APPLE
+# ARTWORK SOURCES: artist-only DuckDuckGo-first image search
 # ============================================================
 
-def itunes_large_artwork_url(
-    url
-):
-    if not url:
-        return None
-
-    large = re.sub(
-        r"100x100",
-        "1200x1200",
-        url
-    )
-
-    if large.startswith(
-        "http://"
-    ):
-        large = (
-            "https://"
-            + large[7:]
-        )
-
-    return large
-
-
-def itunes_search_term(
-    term,
-    country
-):
-    params = urllib.parse.urlencode({
-        "term": term,
-        "media": "music",
-        "entity": "song",
-        "limit": ITUNES_LIMIT,
-        "country": country
-    })
-
-    url = (
-        ITUNES_API
-        + "?"
-        + params
-    )
-
-    try:
-
-        data = http_get_json(
-            url
-        )
-
-    except Exception:
-
-        return []
-
-    return data.get(
-        "results",
-        []
-    )
-
-
-def build_itunes_search_terms(
-    artist,
-    title
-):
-    """
-    Generate several Apple searches.
-
-    Examples:
-
-        Cristina AS XX, Megga Dillah Soare
-        Cristina AS XX & Megga Dillah Soare
-        Soare
-        Cristina AS XX Soare
-        Megga Dillah Soare
-    """
-
-    terms = []
-
-    def add(value):
-
-        value = (
-            value or ""
-        ).strip()
-
-        if not value:
-            return
-
-        if value not in terms:
-            terms.append(value)
-
-    add(
-        f"{artist} {title}"
-    )
-
-    normalized_artist = re.sub(
-        r"\s*,\s*",
-        " & ",
-        artist
-    )
-
-    add(
-        f"{normalized_artist} {title}"
-    )
-
-    add(title)
-
-    for component in artist_components(
-        artist
-    ):
-        add(
-            f"{component} {title}"
-        )
-
-    return terms
-
-
-def itunes_search(
-    artist,
-    title,
-    log_callback=None
-):
-    """
-    Search multiple countries and
-    multiple query forms.
-    """
-
-    all_results = []
-    seen = set()
-
-    terms = build_itunes_search_terms(
-        artist,
-        title
-    )
-
-    countries = [
-        "RO",
-        "US",
-        "GB",
-        "DE",
-        "FR",
-        "IT",
-        "ES"
-    ]
-
-    for country in countries:
-
-        for term in terms:
-
-            results = itunes_search_term(
-                term,
-                country
-            )
-
-            for result in results:
-
-                track_id = result.get(
-                    "trackId"
-                )
-
-                if track_id:
-
-                    key = str(
-                        track_id
-                    )
-
-                else:
-
-                    key = (
-                        result.get(
-                            "trackName",
-                            ""
-                        )
-                        + "|"
-                        + result.get(
-                            "artistName",
-                            ""
-                        )
-                        + "|"
-                        + str(
-                            result.get(
-                                "collectionId",
-                                ""
-                            )
-                        )
-                    )
-
-                if key in seen:
-                    continue
-
-                seen.add(key)
-                all_results.append(
-                    result
-                )
-
-    if log_callback:
-
-        log_callback(
-            "  -> Apple search examined "
-            f"{len(all_results)} unique result(s)."
-        )
-
-    return all_results
-
-
-def choose_itunes_result(
-    results,
-    artist,
-    title,
-    log_callback=None
-):
-    if not results:
-        return None
-
-    candidates = []
-
-    for result in results:
-
-        if result.get(
-            "wrapperType"
-        ) != "track":
-            continue
-
-        result_artist = result.get(
-            "artistName",
-            ""
-        )
-
-        result_title = result.get(
-            "trackName",
-            ""
-        )
-
-        artwork = result.get(
-            "artworkUrl100"
-        )
-
-        if (
-            not result_artist
-            or not result_title
-        ):
-            continue
-
-        if not artwork:
-            continue
-
-        # Never accept another artist's release, or a different song with the same title.
-        if not artist_names_match(artist, result_artist):
-            continue
-        if not title_match(title, result_title):
-            continue
-
-        score = combined_track_score(
-            artist,
-            title,
-            result_artist,
-            result_title
-        )
-
-        normalized_title = (
-            normalize_music_text(
-                title
-            )
-        )
-
-        normalized_result_title = (
-            normalize_music_text(
-                result_title
-            )
-        )
-
-        if (
-            normalized_title
-            == normalized_result_title
-        ):
-            score += 30
-
-        artist_score = artist_similarity(
-            artist,
-            result_artist
-        )
-
-        if artist_score >= 100:
-            score += 25
-
-        elif artist_score >= 80:
-            score += 15
-
-        elif artist_score >= 60:
-            score += 5
-
-        if result.get(
-            "collectionName"
-        ):
-            score += 2
-
-        candidates.append(
-            (
-                score,
-                result
-            )
-        )
-
-    if not candidates:
-        return None
-
-    candidates.sort(
-        key=lambda x: x[0],
-        reverse=True
-    )
-
-    best_score, best = (
-        candidates[0]
-    )
-
-    if log_callback:
-
-        log_callback(
-            "  -> Apple best candidate: "
-            + best.get(
-                "artistName",
-                ""
-            )
-            + " - "
-            + best.get(
-                "trackName",
-                ""
-            )
-        )
-
-        log_callback(
-            f"  -> Apple match score: "
-            f"{best_score:.1f}"
-        )
-
-        if best.get(
-            "collectionName"
-        ):
-
-            log_callback(
-                "  -> Apple release: "
-                + best[
-                    "collectionName"
-                ]
-            )
-
-    if best_score < 60:
-        return None
-
-    return best
-
-
-def itunes_album_search_term(
-    term,
-    country
-):
-    """Search Apple/iTunes for releases rather than individual tracks."""
-    params = urllib.parse.urlencode({
-        "term": term,
-        "media": "music",
-        "entity": "album",
-        "limit": ITUNES_LIMIT,
-        "country": country
-    })
-
-    url = ITUNES_API + "?" + params
-
-    try:
-        data = http_get_json(url)
-    except Exception:
-        return []
-
-    return data.get("results", [])
-
-
-def build_artist_artwork_search_terms(artist):
-    """Generate broad artist-focused searches for artwork fallback."""
-    terms = []
-
-    def add(value):
-        value = (value or "").strip()
-        if value and value not in terms:
-            terms.append(value)
-
-    add(artist)
-
-    # Collaboration-aware fallbacks: search each credited artist too.
-    for component in artist_components(artist):
-        add(component)
-
-    return terms
-
-
-def search_itunes_artist_artwork(
-    artist,
-    log_callback=None
-):
-    """
-    Artist-first artwork fallback.
-
-    We deliberately do not require the requested track or album to match.
-    A strong artist match on any Apple release is sufficient because the
-    embedded image is intended to represent the artist, not the exact song.
-    """
-    terms = build_artist_artwork_search_terms(artist)
-    countries = ["RO", "US", "GB", "DE", "FR", "IT", "ES"]
-    candidates = []
-    seen = set()
-
-    for country in countries:
-        for term in terms:
-            for result in itunes_album_search_term(term, country):
-                collection_id = result.get("collectionId")
-                key = str(collection_id) if collection_id else (
-                    result.get("artistName", "") + "|"
-                    + result.get("collectionName", "") + "|"
-                    + result.get("artworkUrl100", "")
-                )
-                if key in seen:
-                    continue
-                seen.add(key)
-
-                result_artist = result.get("artistName", "")
-                artwork = result.get("artworkUrl100")
-                if not result_artist or not artwork:
-                    continue
-
-                # Only releases credited to the same artist (exact name match).
-                if not artist_names_match(artist, result_artist):
-                    continue
-
-                score = artist_similarity(artist, result_artist)
-
-                # Prefer useful artist-representative releases when several
-                # otherwise-equivalent releases are returned.
-                collection = normalize_music_text(
-                    result.get("collectionName", "")
-                )
-                if any(word in collection for word in (
-                    "essentials", "best of", "greatest", "greatest hits",
-                    "anthology", "collection", "hits", "the best"
-                )):
-                    score += 4
-
-                candidates.append((score, result))
-
-    if not candidates:
-        return None
-
-    candidates.sort(key=lambda item: item[0], reverse=True)
-    best_score, best = candidates[0]
-
-    if log_callback:
-        log_callback(
-            "  -> Artist artwork fallback candidate: "
-            + best.get("artistName", "")
-            + " - "
-            + best.get("collectionName", "")
-        )
-        log_callback(
-            f"  -> Artist artwork match score: {best_score:.1f}"
-        )
-
-    # Require a strong artist identity, but intentionally ignore song/album
-    # identity from this point onward.
-    if best_score < 70:
-        return None
-
-    image_url = itunes_large_artwork_url(best.get("artworkUrl100"))
-    if not image_url:
-        return None
-
-    try:
-        image_data = http_download(image_url)
-    except Exception:
-        original_url = best.get("artworkUrl100")
-        if not original_url:
-            return None
-        try:
-            image_data = http_download(original_url)
-        except Exception:
-            return None
-
-    saved = artwork_temp_file(image_data)
-    if saved and log_callback:
-        log_callback(
-            "  -> Artist artwork downloaded from another Apple release."
-        )
-    return saved
-
-
-def search_itunes_artwork(
-    artist,
-    title,
-    log_callback=None
-):
-    results = itunes_search(
-        artist,
-        title,
-        log_callback
-    )
-
-    result = choose_itunes_result(
-        results,
-        artist,
-        title,
-        log_callback
-    )
-
-    if not result:
-        return None
-
-    image_url = itunes_large_artwork_url(
-        result.get("artworkUrl100")
-    )
-
-    if not image_url:
-        return None
-
-    if log_callback:
-        log_callback("  -> Apple artwork URL found.")
-
-    try:
-        image_data = http_download(image_url)
-    except Exception:
-        original_url = result.get("artworkUrl100")
-        if not original_url:
-            return None
-        try:
-            image_data = http_download(original_url)
-        except Exception:
-            return None
-
-    saved = artwork_temp_file(image_data)
-
-    if saved and log_callback:
-        log_callback("  -> Apple artwork downloaded to temporary storage.")
-
-    return saved
-
-
-# ============================================================
-# ARTWORK SOURCES: iTunes / MusicBrainz+CAA / Deezer / TheAudioDB
-# ============================================================
-
-SRC_AUTO = "Auto (try all sources)"
-SRC_ITUNES = "Apple / iTunes"
-SRC_MB = "MusicBrainz / Cover Art Archive"
-SRC_DEEZER = "Deezer"
-SRC_AUDIODB = "TheAudioDB"
+SRC_AUTO = "Auto (title, then album/artist)"
 SRC_MANUAL = "Manual only"
-
-# Auto is the first choice and the default for new installations.
-# Keep Manual only as the final menu option.
 DEFAULT_ARTWORK_SOURCE = SRC_AUTO
-ARTWORK_SOURCES = [SRC_AUTO, SRC_DEEZER, SRC_ITUNES, SRC_MB, SRC_AUDIODB, SRC_MANUAL]
+ARTWORK_SOURCES = [SRC_AUTO, SRC_MANUAL]
 
-# Names saved by older versions of the app (Discogs and Spotify were removed).
-LEGACY_SOURCE_NAMES = {"Discogs": SRC_DEEZER, "Discogs (free token needed)": SRC_DEEZER,
-                       "Spotify (free keys needed)": SRC_DEEZER}
+# Older preferences are safely migrated to Auto; removed online providers are
+# not called by this version.
+LEGACY_SOURCE_NAMES = {
+    "Auto (album/single + artist fallback)": SRC_AUTO,
+    "Auto (album + artist artwork)": SRC_AUTO,
+    "Auto (try all sources)": SRC_AUTO,
+    "Apple / iTunes": SRC_AUTO,
+    "TheAudioDB": SRC_AUTO,
+    "Discogs": SRC_AUTO,
+    "Discogs (free token needed)": SRC_AUTO,
+    "Spotify (free keys needed)": SRC_AUTO,
+}
 
-# Order used by "Auto".
-# Also the "next source" order.
-AUTO_ORDER = [SRC_DEEZER, SRC_ITUNES, SRC_MB, SRC_AUDIODB]
-
-APP_VERSION = "4.5.3"
-# MusicBrainz requires a descriptive User-Agent with a version
-# and a contact/URL; generic agents are rejected or throttled.
+APP_VERSION = "4.5.5"
 LOOKUP_UA = (
     f"Audio-Normalizer/{APP_VERSION} "
-    "( https://github.com/danielmoldovanapps/audio-normalizer )"
+    "(https://github.com/danielmoldovanapps/audio-normalizer; "
+    "contact: rodanielapps@yahoo.com)"
 )
 
-THEAUDIODB_KEY = "123"  # public test key published by TheAudioDB
-
-_json_cache = {}   # small in-memory cache so repeated passes do not repeat requests
-_mb_lock = threading.Lock()
-_mb_last_call = [0.0]
+_json_cache = {}
 
 
 def artwork_settings_path():
@@ -1440,7 +1042,7 @@ def save_setting(key, value):
         with open(path, "w", encoding="utf-8") as f:
             json.dump(old, f, indent=2)
         try:
-            os.chmod(path, 0o600)  # may contain an API token
+            os.chmod(path, 0o600)
         except OSError:
             pass
     except Exception:
@@ -1459,38 +1061,9 @@ def save_artwork_source(value):
 
 # ---------- shared lookup helpers ----------
 
-def clean_lookup_title(title):
-    """Remove noise that stops catalogue searches from matching."""
-    t = str(title or "")
-    t = re.sub(
-        r"[\(\[][^\)\]]*\b(official|video|audio|lyrics?|lyric video|hd|hq|4k|remaster(ed)?|"
-        r"radio edit|single version|album version|explicit|clean|visuali[sz]er|feat\.?|ft\.?|featuring)\b[^\)\]]*[\)\]]",
-        " ", t, flags=re.I)
-    t = re.sub(r"\s+-\s+(remaster(ed)?(\s+\d{4})?|\d{4}\s+remaster(ed)?|radio edit|single version)\s*$", "", t, flags=re.I)
-    t = re.sub(r"\b(feat\.?|ft\.?|featuring)\b.*$", "", t, flags=re.I)
-    t = re.sub(r"\s+", " ", t).strip(" -_")
-    return t or str(title or "").strip()
 
-
-def lookup_artist_variants(artist):
-    """Full credit first, then the first credited artist (Unicode-safe)."""
-    first = re.split(
-        r"\s*(?:,|;|&|\+|\band\b|\bfeat\.?(?=\s|$)|\bft\.?(?=\s|$)|\bfeaturing\b|\bwith\b|\bvs\.?(?=\s|$))\s*",
-        str(artist or ""), flags=re.I)
-    out = []
-    for v in [artist, next((x for x in first if x.strip()), "")]:
-        v = (v or "").strip()
-        if v and v not in out:
-            out.append(v)
-    return out
-
-
-def lucene_escape(text):
-    return re.sub(r'([+\-&|!(){}\[\]^"~*?:\\/])', r"\\\1", str(text))
-
-
-def http_get_json_retry(url, headers=None, tries=3):
-    """GET JSON; retry on 429/5xx with back-off. Raises on final failure."""
+def http_get_json_retry(url, headers=None, tries=3, timeout=HTTP_TIMEOUT):
+    """GET JSON with bounded retries; callers may shorten the network timeout."""
     import time
     hdrs = {"User-Agent": LOOKUP_UA, "Accept": "application/json"}
     hdrs.update(headers or {})
@@ -1498,10 +1071,10 @@ def http_get_json_retry(url, headers=None, tries=3):
     if cached is not None:
         return cached
     last = None
-    for attempt in range(tries):
+    for attempt in range(max(1, int(tries))):
         try:
             req = urllib.request.Request(url, headers=hdrs)
-            with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8", "replace"))
             if len(_json_cache) > 300:
                 _json_cache.clear()
@@ -1527,21 +1100,65 @@ def http_get_json_retry(url, headers=None, tries=3):
     raise last
 
 
-def download_image(url, headers=None):
-    """Download an image; return bytes only if it is a real JPEG/PNG."""
-    if not url:
+def download_search_image(url, ffmpeg_path):
+    """Download a search-result image and convert supported formats to JPEG/PNG."""
+    safe_url = _safe_image_url(url)
+    if not safe_url:
         return None
-    if url.startswith("//"):
-        url = "https:" + url
-    hdrs = {"User-Agent": LOOKUP_UA, "Accept": "image/jpeg,image/png,image/*;q=0.8"}
-    hdrs.update(headers or {})
     try:
-        req = urllib.request.Request(url, headers=hdrs)
-        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
-            data = resp.read(15_000_000)
+        request = urllib.request.Request(
+            safe_url,
+            headers={
+                "User-Agent": USER_AGENT,
+                "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*;q=0.8",
+            },
+        )
+        with urllib.request.urlopen(request, timeout=IMAGE_SEARCH_TIMEOUT) as response:
+            data = response.read(15_000_000)
+        if len(data) < 1024:
+            return None
+        if is_jpeg(data) or is_png(data):
+            return data
+        fd, source_path = tempfile.mkstemp(
+            prefix="audio_normalizer_search_source_", suffix=".img",
+            dir=artwork_temp_dir(),
+        )
+        os.close(fd)
+        output_path = source_path + ".png"
+        try:
+            with open(source_path, "wb") as image_file:
+                image_file.write(data)
+            rc, _raw = run_cmd([
+                ffmpeg_path, "-hide_banner", "-loglevel", "error", "-y",
+                "-i", source_path, "-frames:v", "1", output_path,
+            ])
+            if rc == 0 and os.path.isfile(output_path) and os.path.getsize(output_path) >= 1024:
+                with open(output_path, "rb") as image_file:
+                    converted = image_file.read(15_000_000)
+                return converted if is_png(converted) else None
+        finally:
+            for path in (source_path, output_path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
     except Exception:
         return None
-    return data if (is_jpeg(data) or is_png(data)) and len(data) >= 1024 else None
+    return None
+
+
+def download_candidate_image(candidate, ffmpeg_path):
+    """Download a result, falling back to its thumbnail when the full image is blocked."""
+    seen = set()
+    for field in ("image_url", "thumbnail_url"):
+        url = _safe_image_url(candidate.get(field))
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        data = download_search_image(url, ffmpeg_path)
+        if data:
+            return data, field
+    return None, None
 
 
 def _describe_error(exc):
@@ -1550,357 +1167,451 @@ def _describe_error(exc):
     return f"{type(exc).__name__}: {exc}"
 
 
-def _pair_score(want_artist, want_title, got_artist, got_title):
-    a = artist_similarity(want_artist, got_artist)
-    t = text_similarity(want_title, got_title) if want_title else 60
-    return a * 0.55 + t * 0.45, a, t
+# ---------- artist-only in-app image providers ----------
+
+IMAGE_SEARCH_TIMEOUT = 10
+IMAGE_SEARCH_LIMIT = 6
+IMAGE_SEARCH_POOL = 18
+IMAGE_SEARCH_HEADERS = {
+    "User-Agent": USER_AGENT,
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "en-US,en;q=0.9",
+}
 
 
-# ---------- strict matching (artist must be right; never use another artist's art) ----------
-
-def strict_norm(text):
-    """Accent-insensitive, case-insensitive, Unicode-aware normalisation (keeps Cyrillic, Greek...)."""
-    t = unicodedata.normalize("NFKD", str(text or ""))
-    t = "".join(c for c in t if not unicodedata.combining(c))
-    t = t.casefold().replace("&", " and ")
-    t = re.sub(r"[\W_]+", " ", t).strip()
-    t = re.sub(r"^the\s+", "", t)
-    return t
+ITUNES_SEARCH_API = "https://itunes.apple.com/search"
+TRACK_LOOKUP_TIMEOUT = 8
+TRACK_LOOKUP_COUNTRIES = ("RO", "US", "GB")
 
 
-def strict_artist_parts(text):
-    """Split a credit like 'A feat. B & C' into normalised names (no fuzzy matching)."""
+def _catalog_normalize(value):
+    """Accent-insensitive comparison form for Apple catalogue metadata."""
+    text = unicodedata.normalize("NFKD", str(value or "").casefold())
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    text = re.sub(r"\b(feat\.?|ft\.?|featuring)\b.*$", " ", text)
+    text = re.sub(
+        r"\s*[\[(](?:radio edit|single version|album version|remaster(?:ed)?(?:\s*\d{4})?|\d{4 remaster})[\])]\s*",
+        " ", text, flags=re.I,
+    )
+    text = re.sub(r"\b(remaster(?:ed)?|radio edit|single version|album version)\b", " ", text, flags=re.I)
+    text = re.sub(r"[^a-z0-9]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _catalog_artist_matches(wanted, actual):
+    """Require the requested artist to match an exact credited artist name."""
+    wanted_norm = _catalog_normalize(primary_artist_name(wanted))
+    actual_norm = _catalog_normalize(actual)
+    if not wanted_norm or not actual_norm:
+        return False
+    if wanted_norm == actual_norm:
+        return True
     parts = re.split(
         r"\s*(?:,|;|&|\+|\band\b|\bfeat\.?(?=\s|$)|\bft\.?(?=\s|$)|\bfeaturing\b|\bwith\b|\bvs\.?(?=\s|$))\s*",
-        str(text or ""), flags=re.I)
-    out = []
-    for p in parts:
-        n = strict_norm(p)
-        if n and n not in out:
-            out.append(n)
-    return out
-
-
-_GENERIC_ARTISTS = {"various artists", "various", "unknown", "unknown artist", "va", "soundtrack", "n a"}
-
-
-def artist_names_match(wanted, actual):
-    """
-    True only when the actual credit contains one of the wanted artists as an
-    EXACT (normalised) name. 'Daft Punk Tribute' does not match 'Daft Punk'.
-    """
-    w_full, a_full = strict_norm(wanted), strict_norm(actual)
-    if not w_full or not a_full or a_full in _GENERIC_ARTISTS:
-        return False
-    if w_full.replace(" ", "") == a_full.replace(" ", ""):
-        return True
-    w = {x.replace(" ", "") for x in strict_artist_parts(wanted)} - {x.replace(" ", "") for x in _GENERIC_ARTISTS}
-    a = {x.replace(" ", "") for x in strict_artist_parts(actual)}
-    return bool(w & a)
-
-
-def title_match(wanted, actual):
-    """Same song: equal after cleaning (feat./remaster/video tags removed), or near-identical words."""
-    w = strict_norm(clean_lookup_title(wanted))
-    a = strict_norm(clean_lookup_title(actual))
-    if not w or not a:
-        return False
-    if w.replace(" ", "") == a.replace(" ", ""):
-        return True
-    ws, as_ = set(w.split()), set(a.split())
-    return len(ws & as_) / max(len(ws | as_), 1) >= 0.85
-
-
-def most_common_url(urls):
-    from collections import Counter
-    urls = [u for u in urls if u]
-    if not urls:
-        return None
-    counts = Counter(urls)
-    best = max(counts.values())
-    return next(u for u in urls if counts[u] == best)
-
-
-# ---------- MusicBrainz / Cover Art Archive ----------
-
-def _mb_get(path, params):
-    """Rate-limited (1 request/second) MusicBrainz call."""
-    import time
-    with _mb_lock:
-        wait = 1.1 - (time.monotonic() - _mb_last_call[0])
-        if wait > 0:
-            time.sleep(wait)
-        try:
-            return http_get_json_retry(
-                "https://musicbrainz.org/ws/2/" + path + "?" + urllib.parse.urlencode(params),
-                tries=4)
-        finally:
-            _mb_last_call[0] = time.monotonic()
-
-
-def _caa_front(kind, mbid):
-    for size in ("front-500", "front-1200", "front"):
-        data = download_image(f"https://coverartarchive.org/{kind}/{mbid}/{size}")
-        if data:
-            return data
-    return None
-
-
-def _mb_credit(entry):
-    return " & ".join(
-        (c.get("name") or (c.get("artist") or {}).get("name") or "")
-        for c in entry.get("artist-credit", []) if isinstance(c, dict))
-
-
-def search_musicbrainz_artwork(artist, title, log_callback=None, exact_only=False):
-    log = log_callback or (lambda _m: None)
-    clean = clean_lookup_title(title)
-    try:
-        # 1) the exact recording by the exact artist -> releases it appears on
-        exact = []
-        for art in lookup_artist_variants(artist):
-            data = _mb_get("recording/", {
-                "query": f'recording:"{lucene_escape(clean)}" AND artist:"{lucene_escape(art)}"',
-                "fmt": "json", "limit": 15})
-            for rec in data.get("recordings", []):
-                if int(rec.get("score", 0)) < 80:
-                    continue
-                if not (artist_names_match(artist, _mb_credit(rec)) and title_match(clean, rec.get("title", ""))):
-                    continue
-                for rel in rec.get("releases", []):
-                    if rel.get("id"):
-                        exact.append(("release", rel["id"]))
-                    gid = (rel.get("release-group") or {}).get("id")
-                    if gid:
-                        exact.append(("release-group", gid))
-            if exact:
-                break
-        for kind, mbid in list(dict.fromkeys(exact))[:12]:
-            img = _caa_front(kind, mbid)
-            if img:
-                log("  -> MusicBrainz: exact track match.")
-                return artwork_temp_file(img)
-        if exact_only:
-            log("  -> MusicBrainz: no exact track match with cover art.")
-            return None
-
-        # 2) any album by the same artist
-        groups = []
-        for art in lookup_artist_variants(artist):
-            data = _mb_get("release-group/", {
-                "query": f'artist:"{lucene_escape(art)}" AND primarytype:album',
-                "fmt": "json", "limit": 25})
-            for rg in data.get("release-groups", []):
-                if int(rg.get("score", 0)) >= 80 and artist_names_match(artist, _mb_credit(rg)):
-                    groups.append(rg["id"])
-            if groups:
-                break
-        for gid in groups[:10]:
-            img = _caa_front("release-group", gid)
-            if img:
-                log("  -> MusicBrainz: no exact track; using another release by the same artist.")
-                return artwork_temp_file(img)
-        log("  -> MusicBrainz: nothing found for this artist with cover art.")
-    except Exception as exc:
-        log(f"  -> MusicBrainz lookup error: {_describe_error(exc)}")
-    return None
-
-
-# ---------- Deezer (no key needed) ----------
-
-def search_deezer_artwork(artist, title, log_callback=None, exact_only=False):
-    log = log_callback or (lambda _m: None)
-    clean = clean_lookup_title(title)
-
-    def tracks(query, limit):
-        data = http_get_json_retry(
-            "https://api.deezer.com/search?" + urllib.parse.urlencode({"q": query, "limit": limit}))
-        if isinstance(data, dict) and data.get("error"):
-            raise RuntimeError(str(data["error"]))
-        for item in data.get("data", []):
-            album = item.get("album") or {}
-            if album.get("md5_image"):   # empty hash = Deezer's "no cover" placeholder
-                yield item, album.get("cover_xl") or album.get("cover_big") or album.get("cover_medium")
-
-    try:
-        variants = lookup_artist_variants(artist)
-        # 1) exact song by the exact artist
-        queries = [f'artist:"{a}" track:"{clean}"' for a in variants] + [f"{variants[-1]} {clean}"]
-        for q in queries:
-            for item, cover in tracks(q, 25):
-                if (artist_names_match(artist, (item.get("artist") or {}).get("name", ""))
-                        and title_match(clean, item.get("title", ""))):
-                    img = download_image(cover)
-                    if img:
-                        log("  -> Deezer: exact track match.")
-                        return artwork_temp_file(img)
-        if exact_only:
-            log("  -> Deezer: no exact track match.")
-            return None
-
-        # 2) any release by the same artist
-        pool = []
-        for a in variants:
-            for item, cover in tracks(f'artist:"{a}"', 50):
-                if artist_names_match(artist, (item.get("artist") or {}).get("name", "")):
-                    pool.append(cover)
-            if pool:
-                break
-        url = most_common_url(pool)
-        if url:
-            img = download_image(url)
-            if img:
-                log("  -> Deezer: no exact track; using another release by the same artist.")
-                return artwork_temp_file(img)
-
-        # 3) the artist's own picture
-        for a in variants:
-            data = http_get_json_retry(
-                "https://api.deezer.com/search/artist?" + urllib.parse.urlencode({"q": a, "limit": 5}))
-            for ar in data.get("data", []):
-                pic = ar.get("picture_xl") or ""
-                if artist_names_match(artist, ar.get("name", "")) and pic and "/artist//" not in pic:
-                    img = download_image(pic)
-                    if img:
-                        log("  -> Deezer: using the artist's picture.")
-                        return artwork_temp_file(img)
-        log("  -> Deezer: nothing found for this artist.")
-    except Exception as exc:
-        log(f"  -> Deezer lookup error: {_describe_error(exc)}")
-    return None
-
-
-# ---------- TheAudioDB ----------
-
-def search_theaudiodb_artwork(artist, title, log_callback=None, exact_only=False):
-    log = log_callback or (lambda _m: None)
-    clean = clean_lookup_title(title)
-    base = f"https://www.theaudiodb.com/api/v1/json/{THEAUDIODB_KEY}/"
-    try:
-        variants = lookup_artist_variants(artist)
-        for art in variants:
-            data = http_get_json_retry(
-                base + "searchtrack.php?" + urllib.parse.urlencode({"s": art, "t": clean}))
-            for tr in (data or {}).get("track") or []:
-                if not (artist_names_match(artist, tr.get("strArtist", ""))
-                        and title_match(clean, tr.get("strTrack", ""))):
-                    continue
-                urls = []
-                if tr.get("idAlbum"):
-                    alb = http_get_json_retry(base + "album.php?" + urllib.parse.urlencode({"m": tr["idAlbum"]}))
-                    urls += [a.get("strAlbumThumb") for a in (alb or {}).get("album") or []]
-                urls.append(tr.get("strTrackThumb"))
-                for u in urls:
-                    img = download_image(u)
-                    if img:
-                        log("  -> TheAudioDB: exact track match.")
-                        return artwork_temp_file(img)
-        if exact_only:
-            log("  -> TheAudioDB: no exact track match.")
-            return None
-        for art in variants:
-            data = http_get_json_retry(base + "searchalbum.php?" + urllib.parse.urlencode({"s": art}))
-            urls = [a.get("strAlbumThumb") for a in (data or {}).get("album") or []
-                    if artist_names_match(artist, a.get("strArtist", ""))]
-            url = most_common_url(urls)
-            if url:
-                img = download_image(url)
-                if img:
-                    log("  -> TheAudioDB: no exact track; using another release by the same artist.")
-                    return artwork_temp_file(img)
-        log("  -> TheAudioDB: nothing found for this artist.")
-    except Exception as exc:
-        log(f"  -> TheAudioDB lookup error: {_describe_error(exc)}")
-    return None
-
-
-# ============================================================
-# ARTWORK PIPELINE
-# ============================================================
-
-ARTWORK_NEXT_SOURCE = "__next_source__"   # returned by the "not found" dialog
-
-
-def available_artwork_sources():
-    """Concrete sources in the order they are tried."""
-    return list(AUTO_ORDER)
-
-
-def sources_covered_by(source):
-    """Which concrete sources a selection has already tried."""
-    source = LEGACY_SOURCE_NAMES.get(source, source)
-    if source in (SRC_AUTO, SRC_MANUAL):
-        return available_artwork_sources()
-    return [source]
-
-
-def remaining_artwork_sources(tried):
-    return [n for n in available_artwork_sources() if n not in tried]
-
-
-def search_artwork_source(name, artist, title, log_callback, exact_only=False):
-    """
-    Run exactly one concrete source. Returns a temp image path or None.
-    exact_only=True: only accept the same song by the same artist.
-    Otherwise: same song, else any release by the SAME artist (never another artist).
-    """
-    providers = {
-        SRC_DEEZER: lambda: search_deezer_artwork(artist, title, log_callback, exact_only),
-        SRC_ITUNES: lambda: (
-            search_itunes_artwork(artist, title, log_callback)
-            or (None if exact_only else search_itunes_artist_artwork(artist, log_callback))),
-        SRC_MB: lambda: search_musicbrainz_artwork(artist, title, log_callback, exact_only),
-        SRC_AUDIODB: lambda: search_theaudiodb_artwork(artist, title, log_callback, exact_only),
-    }
-    log_callback(f"  -> Searching artwork source: {name}" + (" (exact track)" if exact_only else "") + "...")
-    try:
-        result = providers[name]()
-    except Exception as exc:
-        log_callback(f"  -> {name} failed: {_describe_error(exc)}")
-        result = None
-    if result:
-        log_callback(f"  -> Artwork found via {name}.")
-    return result
-
-
-def find_artwork(
-    artist,
-    title,
-    log_callback,
-    source=None
-):
-    source = LEGACY_SOURCE_NAMES.get(source, source)
-    if source not in ARTWORK_SOURCES:
-        source = DEFAULT_ARTWORK_SOURCE
-
-    if source == SRC_MANUAL:
-        log_callback("  -> Manual-only mode selected; online artwork lookup skipped.")
-        return None
-
-    if source == SRC_AUTO:
-        # Pass 1: the exact song on any source. Pass 2: any release by the same artist.
-        for exact_only in (True, False):
-            for name in available_artwork_sources():
-                result = search_artwork_source(name, artist, title, log_callback, exact_only)
-                if result:
-                    return result
-        log_callback("  ! No artwork found via any source.")
-        return None
-
-    result = search_artwork_source(source, artist, title, log_callback)
-    if result:
-        return result
-    nxt = remaining_artwork_sources([source])
-    log_callback(
-        f"  ! No artwork found via {source}."
-        + (f" Next available source: {nxt[0]}." if nxt else "")
+        str(actual or ""), flags=re.I,
     )
-    return None
+    return any(_catalog_normalize(part) == wanted_norm for part in parts)
 
 
-# ============================================================
-# FLAC ARTWORK
-# ============================================================
+def _catalog_titles_match(wanted, actual):
+    wanted_norm = _catalog_normalize(wanted)
+    actual_norm = _catalog_normalize(actual)
+    return bool(wanted_norm and actual_norm and wanted_norm == actual_norm)
+
+
+def _catalog_release_type(item, track_title=""):
+    """Classify a matched iTunes collection as a single or an album."""
+    collection_type = _catalog_normalize(item.get("collectionType", ""))
+    collection_name = str(item.get("collectionName") or "").strip()
+    name_norm = _catalog_normalize(collection_name)
+    track_norm = _catalog_normalize(track_title)
+    if "single" in collection_type.split() or re.search(r"\b-?\s*single\s*$", collection_name, re.I):
+        return "single"
+    # Some Apple song results omit collectionType. The explicit collection
+    # name and one/two-track count are the safe fallback signals for a single.
+    try:
+        track_count = int(item.get("trackCount") or 0)
+    except (TypeError, ValueError):
+        track_count = 0
+    if track_count in (1, 2) and name_norm and name_norm == track_norm:
+        return "single"
+    return "album"
+
+
+def lookup_track_release(artist, title, log_callback=None, prefer="single"):
+    """Identify the exact track's Apple catalogue release; no image search here.
+
+    Search-engine image queries are built only from the identified collection
+    name and artist. The track title is used solely to identify the correct
+    catalogue record.
+    """
+    artist = primary_artist_name(artist)
+    title = str(title or "").strip()
+    if not artist or not title:
+        return None
+    log = log_callback or (lambda _message: None)
+    cache_key = (_catalog_normalize(artist), _catalog_normalize(title), prefer)
+    cached = _track_release_cache.get(cache_key)
+    if cached is not None:
+        return dict(cached)
+
+    all_matches = []
+    seen = set()
+    term = f"{artist} {title}"
+    for country in TRACK_LOOKUP_COUNTRIES:
+        params = urllib.parse.urlencode({
+            "term": term,
+            "media": "music",
+            "entity": "song",
+            "limit": 50,
+            "country": country,
+        })
+        url = ITUNES_SEARCH_API + "?" + params
+        try:
+            data = http_get_json_retry(
+                url, tries=1, timeout=TRACK_LOOKUP_TIMEOUT,
+            )
+        except Exception as exc:
+            log(f"  -> Apple catalogue ({country}) unavailable: {_describe_error(exc)}")
+            continue
+        for item in data.get("results", []) if isinstance(data, dict) else []:
+            if not isinstance(item, dict):
+                continue
+            if item.get("wrapperType") not in (None, "track"):
+                continue
+            if item.get("kind") not in (None, "song"):
+                continue
+            if not _catalog_artist_matches(artist, item.get("artistName", "")):
+                continue
+            if not _catalog_titles_match(title, item.get("trackName", "")):
+                continue
+            collection_name = str(item.get("collectionName") or "").strip()
+            if not collection_name:
+                continue
+            collection_id = item.get("collectionId")
+            track_id = item.get("trackId")
+            key = str(collection_id or "") + "|" + str(track_id or "")
+            if key == "|":
+                key = "|".join((item.get("artistName", ""), item.get("trackName", ""), collection_name))
+            if key in seen:
+                continue
+            seen.add(key)
+            release_type = _catalog_release_type(item, title)
+            all_matches.append({
+                "artist": str(item.get("artistName") or artist),
+                "track_title": str(item.get("trackName") or title),
+                "release_name": re.sub(r"\s*-\s*Single\s*$", "", collection_name, flags=re.I).strip(),
+                "release_type": release_type,
+                "collection_name": collection_name,
+                "collection_id": collection_id,
+                "track_id": track_id,
+                "track_count": item.get("trackCount"),
+                "release_date": item.get("releaseDate"),
+                "country": country,
+                "collection_artist": str(item.get("collectionArtistName") or ""),
+            })
+
+    if not all_matches:
+        log(f"  -> No exact Apple catalogue match for {artist} — {title}.")
+        _track_release_cache[cache_key] = None
+        return None
+
+    # When the same track appears on both an album and a separately-issued
+    # single, prefer the single artwork. Otherwise prefer the fullest album
+    # result, then the first country in the configured region order.
+    country_rank = {country: index for index, country in enumerate(TRACK_LOOKUP_COUNTRIES)}
+    if prefer == "album":
+        # The artist's own, earliest album; compilations only as a last resort.
+        all_matches.sort(key=lambda item: (
+            0 if item["release_type"] == "album" else 1,
+            1 if _catalog_normalize(item["collection_artist"]) == "various artists" else 0,
+            str(item.get("release_date") or "9999"),
+            country_rank.get(item.get("country"), 99),
+        ))
+    else:
+        all_matches.sort(key=lambda item: (
+            0 if item["release_type"] == "single" else 1,
+            -int(item.get("track_count") or 0),
+            country_rank.get(item.get("country"), 99),
+        ))
+    selected = all_matches[0]
+    log(
+        f"  -> Identified {selected['release_type']}: "
+        f"{selected['release_name']} — {selected['artist']}"
+    )
+    _track_release_cache[cache_key] = dict(selected)
+    return dict(selected)
+
+
+_track_release_cache = {}
+
+
+MUSICBRAINZ_SEARCH_API = "https://musicbrainz.org/ws/2/recording"
+
+
+def _album_lookup_title(title):
+    """Drop video/download suffixes that stop a catalogue from matching a song."""
+    text = re.sub(
+        r"\s*[\[(][^\])]*\b(?:official|video|audio|lyrics?|hd|hq|4k|videoclip)\b[^\])]*[\])]",
+        "", str(title or ""), flags=re.I,
+    )
+    return text.strip() or str(title or "").strip()
+
+
+def _musicbrainz_album(artist, title, log):
+    """Earliest official studio album that contains the song, or None."""
+    quoted = [value.replace("\\", " ").replace('"', " ") for value in (title, artist)]
+    url = MUSICBRAINZ_SEARCH_API + "?" + urllib.parse.urlencode({
+        "query": f'recording:"{quoted[0]}" AND artist:"{quoted[1]}"',
+        "fmt": "json", "limit": 100,
+    })
+    try:
+        data = http_get_json_retry(url, tries=1, timeout=TRACK_LOOKUP_TIMEOUT)
+    except Exception as exc:
+        log(f"  -> MusicBrainz unavailable: {_describe_error(exc)}")
+        return None
+    albums = []
+    for recording in (data.get("recordings") or []) if isinstance(data, dict) else []:
+        if not _catalog_titles_match(title, recording.get("title", "")):
+            continue
+        if not any(_catalog_artist_matches(artist, credit.get("name", ""))
+                   for credit in recording.get("artist-credit") or [] if isinstance(credit, dict)):
+            continue
+        for release in recording.get("releases") or []:
+            group = release.get("release-group") or {}
+            # Secondary types mark compilations, live albums, remixes and so on.
+            if group.get("primary-type") != "Album" or group.get("secondary-types"):
+                continue
+            if release.get("status") not in (None, "Official") or not release.get("title"):
+                continue
+            albums.append((str(release.get("date") or "9999"), str(release["title"])))
+    if not albums:
+        return None
+    return {"artist": artist, "track_title": title,
+            "release_name": min(albums)[1], "release_type": "album"}
+
+
+def lookup_track_album(artist, title, log_callback=None):
+    """Find which album a song belongs to: Apple first, then MusicBrainz.
+
+    A single is returned only when neither catalogue knows an album.
+    """
+    log = log_callback or (lambda _message: None)
+    artist = primary_artist_name(artist)
+    title = _album_lookup_title(title)
+    if not artist or not title:
+        return None
+    apple = lookup_track_release(artist, title, log, prefer="album")
+    if apple and apple.get("release_type") == "album" and _catalog_normalize(
+            apple.get("collection_artist")) != "various artists":
+        return apple
+    found = _musicbrainz_album(artist, title, log)
+    if found:
+        log(f"  -> MusicBrainz album: {found['release_name']} — {artist}")
+        return found
+    return apple
+
+
+def release_image_search_query(release):
+    """Search for the release cover, never for the artist-plus-track phrase."""
+    if not isinstance(release, dict):
+        return ""
+    artist = str(release.get("artist") or "").strip()
+    release_name = str(release.get("release_name") or "").strip()
+    if not artist or not release_name:
+        return ""
+    release_kind = "single" if release.get("release_type") == "single" else "album"
+    return f'"{artist}" "{release_name}" {release_kind} cover art'
+
+
+def title_image_search_query(artist, title):
+    """First search: the complete "Artist - Title" phrase."""
+    parts = [str(value or "").strip() for value in (artist, title)]
+    return " - ".join(part for part in parts if part)
+
+
+def artist_image_search_query(artist):
+    """Return a search phrase containing only the artist name."""
+    primary = primary_artist_name(artist)
+    return f'"{primary}"' if primary else ""
+
+
+def _safe_image_url(value):
+    value = str(value or "").strip()
+    if value.startswith("//"):
+        value = "https:" + value
+    try:
+        parsed = urllib.parse.urlparse(value)
+        if parsed.scheme != "https" or not parsed.hostname:
+            return ""
+        host = parsed.hostname.casefold()
+        if host in {"localhost"} or host.endswith(".localhost") or host.endswith(".local"):
+            return ""
+        return value
+    except ValueError:
+        return ""
+
+
+def _normalise_image_candidate(image_url, thumbnail_url=None, title="Image", source="Image search",
+                               page_url="", license_name="", attribution=""):
+    image = _safe_image_url(image_url)
+    if not image:
+        return None
+    thumb = _safe_image_url(thumbnail_url) or image
+    return {
+        "image_url": image,
+        "thumbnail_url": thumb,
+        "title": str(title or "Image")[:240],
+        "source": str(source or "Image search"),
+        "page_url": _safe_image_url(page_url),
+        "license": str(license_name or ""),
+        "attribution": str(attribution or ""),
+    }
+
+
+def _duckduckgo_image_search(query, limit=IMAGE_SEARCH_LIMIT):
+    """DuckDuckGo Images adapter. This is the primary image-search provider."""
+    landing = "https://duckduckgo.com/?" + urllib.parse.urlencode({
+        "q": query, "iax": "images", "ia": "images",
+    })
+    request = urllib.request.Request(landing, headers={
+        **IMAGE_SEARCH_HEADERS, "Accept": "text/html,application/xhtml+xml",
+    })
+    with urllib.request.urlopen(request, timeout=IMAGE_SEARCH_TIMEOUT) as response:
+        html = response.read(2 * 1024 * 1024).decode("utf-8", "replace")
+    match = re.search(r"""vqd=['\"]([^'\"]+)['\"]""", html)
+    if not match:
+        match = re.search(r"""vqd=([0-9A-Za-z._-]+)[&;]""", html)
+    if not match:
+        raise ValueError("DuckDuckGo did not provide an image-search token")
+    token = match.group(1)
+
+    candidates, seen = [], set()
+    # DDG normally returns a large first batch. Ask for additional batches only
+    # if filtering/deduplication leaves fewer than the requested number.
+    for offset in (0, 100, 200):
+        params = urllib.parse.urlencode({
+            "l": "us-en", "o": "json", "q": query, "vqd": token,
+            "f": ",,,", "p": "1", "s": offset,
+        })
+        request = urllib.request.Request(
+            "https://duckduckgo.com/i.js?" + params,
+            headers={**IMAGE_SEARCH_HEADERS, "Referer": "https://duckduckgo.com/"},
+        )
+        with urllib.request.urlopen(request, timeout=IMAGE_SEARCH_TIMEOUT) as response:
+            payload = json.loads(response.read(3 * 1024 * 1024).decode("utf-8", "replace"))
+        items = payload.get("results", [])
+        if not items:
+            break
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            candidate = _normalise_image_candidate(
+                item.get("image"), item.get("thumbnail"), item.get("title") or "DuckDuckGo image",
+                "DuckDuckGo Images", item.get("url"),
+            )
+            if candidate and candidate["image_url"] not in seen:
+                seen.add(candidate["image_url"])
+                candidates.append(candidate)
+                if len(candidates) >= limit:
+                    return candidates[:limit]
+        if len(items) < 20:
+            break
+    return candidates[:limit]
+
+
+def _openverse_image_search(query, limit=IMAGE_SEARCH_LIMIT):
+    """Openverse fallback; returns openly-licensed image results and attribution."""
+    params = urllib.parse.urlencode({
+        "q": query, "page_size": min(max(int(limit), 6), 20), "mature": "false",
+    })
+    url = "https://api.openverse.org/v1/images/?" + params
+    data = http_get_json_retry(url, tries=1, timeout=IMAGE_SEARCH_TIMEOUT)
+    candidates = []
+    for item in data.get("results", []):
+        if not isinstance(item, dict):
+            continue
+        license_name = item.get("license") or ""
+        license_version = item.get("license_version") or ""
+        license_label = (str(license_name) + (" " + str(license_version) if license_version else "")).strip()
+        candidate = _normalise_image_candidate(
+            item.get("url"), item.get("thumbnail"), item.get("title") or "Openverse image",
+            "Openverse" + (f" · {license_label}" if license_label else ""),
+            item.get("foreign_landing_url"), license_label,
+            item.get("attribution") or item.get("creator") or "",
+        )
+        if candidate:
+            candidates.append(candidate)
+        if len(candidates) >= limit:
+            break
+    return candidates
+
+
+def _wikimedia_commons_image_search(query, limit=IMAGE_SEARCH_LIMIT):
+    """Wikimedia Commons fallback using its documented MediaWiki Action API."""
+    params = urllib.parse.urlencode({
+        "action": "query", "generator": "search", "gsrsearch": query,
+        "gsrnamespace": 6, "gsrlimit": min(max(int(limit) * 3, 12), 30),
+        "prop": "imageinfo", "iiprop": "url|extmetadata", "iiurlwidth": 400,
+        "format": "json", "formatversion": 2,
+    })
+    url = "https://commons.wikimedia.org/w/api.php?" + params
+    data = http_get_json_retry(url, headers={"Api-User-Agent": LOOKUP_UA},
+                               tries=1, timeout=IMAGE_SEARCH_TIMEOUT)
+    pages = ((data.get("query") or {}).get("pages") or [])
+    if isinstance(pages, dict):
+        pages = list(pages.values())
+    candidates = []
+    for page in pages:
+        infos = page.get("imageinfo") or []
+        if not infos:
+            continue
+        info = infos[0]
+        metadata = info.get("extmetadata") or {}
+        license_name = ((metadata.get("LicenseShortName") or {}).get("value") or "").strip()
+        artist = ((metadata.get("Artist") or {}).get("value") or "").strip()
+        title = str(page.get("title") or "Wikimedia Commons image")
+        candidate = _normalise_image_candidate(
+            info.get("url"), info.get("thumburl") or info.get("url"), title,
+            "Wikimedia Commons" + (f" · {license_name}" if license_name else ""),
+            info.get("descriptionurl"), license_name, artist,
+        )
+        if candidate:
+            candidates.append(candidate)
+        if len(candidates) >= limit:
+            break
+    return candidates
+
+
+def search_online_image_candidates(query, log_callback=None, limit=IMAGE_SEARCH_LIMIT):
+    """Search DDG first, then Openverse and Wikimedia Commons to fill six slots."""
+    log = log_callback or (lambda _message: None)
+    found, seen = [], set()
+    providers = (
+        ("DuckDuckGo Images", _duckduckgo_image_search),
+        ("Openverse", _openverse_image_search),
+        ("Wikimedia Commons", _wikimedia_commons_image_search),
+    )
+    for name, searcher in providers:
+        if len(found) >= limit:
+            break
+        needed = limit - len(found)
+        try:
+            log(f"  -> Searching {name} ({len(found)}/{limit} candidates so far)…")
+            results = searcher(query, limit=max(needed, limit))
+            for item in results:
+                key = item.get("image_url")
+                if key and key not in seen:
+                    seen.add(key)
+                    found.append(item)
+                    if len(found) >= limit:
+                        break
+        except Exception as exc:
+            log(f"  -> {name} unavailable: {_describe_error(exc)}")
+    log(f"  -> Image search returned {len(found)} of {limit} requested candidates.")
+    return found[:limit]
+
+
 
 def embed_artwork(
     metaflac_path,
@@ -2045,7 +1756,7 @@ class App(tk.Tk):
                                    values=ARTWORK_SOURCES, state="readonly", width=34)
         source_menu.grid(row=0, column=1, sticky="w", padx=8)
         source_menu.bind("<<ComboboxSelected>>", lambda _event: save_artwork_source(self.artwork_source_var.get()))
-        ttk.Label(frm, text="Auto tries every source; if none are found, you can add artwork manually.",
+        ttk.Label(frm, text="Auto searches by Artist - Title first. You can then search by album, artist or your own words.",
                   wraplength=310).grid(row=0, column=2, sticky="w")
 
         ttk.Label(
@@ -2510,6 +2221,567 @@ class App(tk.Tk):
         self.update_idletasks()
 
     # --------------------------------------------------------
+    # IN-APP ARTWORK IMAGE SEARCH
+    # --------------------------------------------------------
+
+    def ask_track_artwork_via_search(self, artist, title, cached_artist_path=None, full_artist=None):
+        """Search by "Artist - Title" first; album, artist or custom search on demand."""
+        primary = primary_artist_name(artist)
+        track_title = str(title or "").strip()
+        title_query = title_image_search_query(full_artist or artist, track_title)
+        result = {"path": None, "error": None}
+        done = threading.Event()
+
+        def show_dialog():
+            dialog = None
+            preview_paths = []
+            generation = {"value": 0}
+            current_candidates = {"items": [], "kind": "title"}
+            active_release = {"value": None}
+            completed = {"value": False}
+            try:
+                dialog = tk.Toplevel(self)
+                dialog.title(f"Find cover — {track_title} — {primary}")
+                dialog.transient(self)
+                dialog.grab_set()
+                height = max(600, min(820, dialog.winfo_screenheight() - 80))
+                dialog.geometry(f"1080x{height}")
+                dialog.minsize(900, 600)
+
+                outer = ttk.Frame(dialog, padding=14)
+                outer.pack(fill="both", expand=True)
+                heading = ttk.Label(
+                    outer,
+                    text=f"Find artwork for {title_query}",
+                    font=("TkDefaultFont", 11, "bold"), wraplength=950,
+                )
+                heading.pack(anchor="w", pady=(0, 6))
+                status = ttk.Label(
+                    outer,
+                    text="Searching by artist and title…",
+                    wraplength=950,
+                )
+                status.pack(anchor="w", pady=(0, 10))
+                # The footer is packed first so the cards can never push it off screen.
+                footer = ttk.Frame(outer)
+                footer.pack(fill="x", side="bottom", pady=(10, 0))
+                cards = ttk.Frame(outer)
+                cards.pack(fill="both", expand=True)
+
+                def finish(path=None):
+                    if completed["value"]:
+                        return
+                    completed["value"] = True
+                    result["path"] = path
+                    for preview in preview_paths:
+                        remove_temporary_artwork(preview)
+                    try:
+                        if dialog and dialog.winfo_exists():
+                            dialog.grab_release()
+                            dialog.destroy()
+                    except tk.TclError:
+                        pass
+                    finally:
+                        done.set()
+
+                def set_status(message):
+                    if dialog and dialog.winfo_exists() and not completed["value"]:
+                        status.configure(text=message)
+
+                def show_candidates(candidates, kind):
+                    if not dialog.winfo_exists() or completed["value"]:
+                        return
+                    for child in cards.winfo_children():
+                        child.destroy()
+                    current_candidates.update({"items": candidates, "kind": kind})
+                    release = active_release["value"] or {}
+                    release_type = "Single" if release.get("release_type") == "single" else "Album"
+                    if kind == "release":
+                        label = f"{release_type}-cover candidates for {release.get('release_name', '')}"
+                    else:
+                        label = {
+                            "title": "Results for artist - title",
+                            "artist": "Artist-photo candidates",
+                            "custom": "Results for your search",
+                        }[kind]
+
+                    if not candidates:
+                        status.configure(
+                            text=(f"No usable images were found for {label}. "
+                                  "Try another search below, choose a local image, or continue without artwork.")
+                        )
+                        return
+
+                    count_note = (
+                        f"Found {len(candidates)} of {IMAGE_SEARCH_LIMIT} requested images. "
+                        if len(candidates) < IMAGE_SEARCH_LIMIT else
+                        f"Found {len(candidates)} images. "
+                    )
+                    status.configure(
+                        text=f"{count_note}{label}. Select a result; if none is correct, search another way below."
+                    )
+                    for index, candidate in enumerate(candidates[:IMAGE_SEARCH_LIMIT]):
+                        type_label = {"title": "Title", "artist": "Artist",
+                                      "custom": "Search", "release": release_type}[kind]
+                        card = ttk.LabelFrame(
+                            cards,
+                            text=f"{index + 1}. {type_label} · {candidate.get('source', '')}",
+                            padding=8,
+                        )
+                        card.grid(row=index // 3, column=index % 3, padx=6, pady=4, sticky="nsew")
+                        cards.columnconfigure(index % 3, weight=1)
+                        cards.rowconfigure(index // 3, weight=1)
+                        preview = None
+                        preview_path = candidate.get("preview_path")
+                        if preview_path and os.path.isfile(preview_path):
+                            try:
+                                preview = tk.PhotoImage(file=preview_path)
+                            except tk.TclError:
+                                preview = None
+                        if preview is not None:
+                            image_label = ttk.Label(card, image=preview)
+                            image_label.image = preview
+                            image_label.pack(pady=(0, 6))
+                        else:
+                            ttk.Label(card, text="Preview unavailable", width=28).pack(pady=(20, 20))
+                        ttk.Label(
+                            card, text=candidate.get("title", "Image")[:80],
+                            wraplength=300, justify="center",
+                        ).pack(fill="x", pady=(0, 6))
+                        ttk.Button(
+                            card, text="Choose this image",
+                            command=lambda item=candidate, candidate_kind=kind: choose_candidate(item, candidate_kind),
+                        ).pack(fill="x")
+                    for index in range(3):
+                        cards.columnconfigure(index, weight=1)
+
+                def show_confirmation(prepared_path, candidate, kind):
+                    if not dialog.winfo_exists() or completed["value"]:
+                        remove_temporary_artwork(prepared_path)
+                        return
+                    confirm = tk.Toplevel(dialog)
+                    confirm.title("Confirm artwork")
+                    confirm.transient(dialog)
+                    confirm.grab_set()
+                    frame = ttk.Frame(confirm, padding=14)
+                    frame.pack(fill="both", expand=True)
+                    preview_path = None
+                    photo = None
+                    try:
+                        fd, preview_path = tempfile.mkstemp(
+                            prefix="audio_normalizer_selected_preview_", suffix=".png"
+                        )
+                        os.close(fd)
+                        rc, _raw = run_cmd([
+                            self.ffmpeg_path, "-hide_banner", "-loglevel", "error", "-y",
+                            "-i", prepared_path,
+                            "-vf", "scale=360:260:force_original_aspect_ratio=decrease,"
+                                   "pad=360:260:(ow-iw)/2:(oh-ih)/2:color=white",
+                            "-frames:v", "1", preview_path,
+                        ])
+                        if rc == 0 and os.path.isfile(preview_path):
+                            photo = tk.PhotoImage(file=preview_path)
+                    except Exception:
+                        photo = None
+                    if photo is not None:
+                        image_label = ttk.Label(frame, image=photo)
+                        image_label.image = photo
+                        image_label.pack(pady=(0, 8))
+
+                    if kind == "artist":
+                        prompt = f"Is this a correct representation of {primary}?"
+                    elif kind == "release":
+                        release = active_release["value"] or {}
+                        release_label = "single" if release.get("release_type") == "single" else "album"
+                        prompt = (
+                            f"Is this the correct {release_label} cover for "
+                            f"{release.get('release_name', '')} by {primary}?"
+                        )
+                    else:
+                        prompt = f"Is this the right image for {title_query}?"
+                    ttk.Label(frame, text=prompt, font=("TkDefaultFont", 11, "bold"), wraplength=460).pack(pady=(0, 8))
+                    ttk.Label(frame, text=f"Source: {candidate.get('source', 'image search')}", wraplength=430).pack(pady=(0, 10))
+
+                    buttons = ttk.Frame(frame)
+                    buttons.pack(fill="x")
+
+                    def close(choice):
+                        try:
+                            confirm.grab_release()
+                            confirm.destroy()
+                        except tk.TclError:
+                            pass
+                        if preview_path:
+                            try:
+                                os.remove(preview_path)
+                            except OSError:
+                                pass
+                        if choice == "retry":
+                            remove_temporary_artwork(prepared_path)
+                            if dialog.winfo_exists() and not completed["value"]:
+                                show_candidates(current_candidates["items"], current_candidates["kind"])
+                            return
+                        if choice == "once":
+                            finish(prepared_path)
+                            return
+                        cache_metadata = {
+                            "selection_method": f"user_selected_{kind}_search",
+                            "provider": candidate.get("source"),
+                            "image_url": candidate.get("image_url"),
+                            "page_url": candidate.get("page_url"),
+                            "license": candidate.get("license", ""),
+                            "attribution": candidate.get("attribution", ""),
+                            "artist": primary,
+                            "artist_confirmed_by_user": True,
+                        }
+                        cached_path = cache_manual_artist_artwork(primary, prepared_path, metadata=cache_metadata)
+                        if cached_path:
+                            self.append_log(f"  -> Image remembered for future tracks by {primary}.")
+                            remove_temporary_artwork(prepared_path)
+                            finish(cached_path)
+                        else:
+                            messagebox.showerror(
+                                "Artwork cache error",
+                                "The selected image could not be saved for this artist. It will be used for this track only.",
+                                parent=dialog,
+                            )
+                            finish(prepared_path)
+
+                    ttk.Button(
+                        buttons, text="Use for this track only",
+                        command=lambda: close("once"),
+                    ).pack(side="left", padx=4)
+                    ttk.Button(
+                        buttons, text="Use and remember for this artist",
+                        command=lambda: close("yes"),
+                    ).pack(side="left", padx=4)
+                    ttk.Button(
+                        buttons, text="Choose another",
+                        command=lambda: close("retry"),
+                    ).pack(side="right", padx=4)
+                    confirm.protocol("WM_DELETE_WINDOW", lambda: close("retry"))
+
+                def choose_candidate(candidate, kind):
+                    if completed["value"]:
+                        return
+                    chosen_generation = generation["value"]
+                    status.configure(text="Downloading the selected image…")
+                    for child in cards.winfo_children():
+                        for widget in child.winfo_children():
+                            if isinstance(widget, ttk.Button):
+                                widget.configure(state="disabled")
+
+                    def restore_choices(message):
+                        if not dialog.winfo_exists() or completed["value"]:
+                            return
+                        status.configure(text=message)
+                        for child in cards.winfo_children():
+                            for widget in child.winfo_children():
+                                if isinstance(widget, ttk.Button):
+                                    widget.configure(state="normal")
+
+                    def worker():
+                        original = None
+                        prepared = None
+                        try:
+                            local_path = candidate.get("local_path")
+                            if local_path and os.path.isfile(local_path):
+                                with open(local_path, "rb") as image_file:
+                                    raw = image_file.read(15_000_000)
+                            else:
+                                raw, _used_field = download_candidate_image(candidate, self.ffmpeg_path)
+                            if not raw:
+                                self.after(0, lambda: restore_choices(
+                                    "This image and its thumbnail could not be downloaded. The choices remain available; try another image."
+                                ))
+                                return
+                            original = artwork_temp_file(raw)
+                            if not original:
+                                self.after(0, lambda: restore_choices(
+                                    "This result is not a supported JPEG or PNG image. Please choose another."
+                                ))
+                                return
+                            prepared = prepare_artist_artwork_file(self.ffmpeg_path, original, 500)
+                            if prepared != original:
+                                remove_temporary_artwork(original)
+                                original = None
+                            def confirm_if_current(path=prepared):
+                                if generation["value"] == chosen_generation:
+                                    show_confirmation(path, candidate, kind)
+                                else:
+                                    remove_temporary_artwork(path)
+                            self.after(0, confirm_if_current)
+                            prepared = None
+                        except Exception as exc:
+                            message = f"Could not use this image ({type(exc).__name__}). Choose another image."
+                            self.after(0, lambda text=message: restore_choices(text))
+                        finally:
+                            if original:
+                                remove_temporary_artwork(original)
+                            if prepared:
+                                remove_temporary_artwork(prepared)
+
+                    threading.Thread(target=worker, daemon=True).start()
+
+                def prepare_one_preview(candidate):
+                    local_path = candidate.get("local_path")
+                    if local_path and os.path.isfile(local_path):
+                        thumb_path = local_path
+                        remove_thumb_after = False
+                    else:
+                        thumb_data = download_search_image(candidate.get("thumbnail_url"), self.ffmpeg_path)
+                        if not thumb_data:
+                            return None
+                        thumb_path = artwork_temp_file(thumb_data)
+                        if not thumb_path:
+                            return None
+                        remove_thumb_after = True
+                    fd, preview_path = tempfile.mkstemp(
+                        prefix="audio_normalizer_search_thumb_", suffix=".png"
+                    )
+                    os.close(fd)
+                    rc, _raw = run_cmd([
+                        self.ffmpeg_path, "-hide_banner", "-loglevel", "error", "-y",
+                        "-i", thumb_path,
+                        "-vf", "scale=200:135:force_original_aspect_ratio=decrease,"
+                               "pad=200:135:(ow-iw)/2:(oh-ih)/2:color=white",
+                        "-frames:v", "1", preview_path,
+                    ])
+                    if remove_thumb_after:
+                        remove_temporary_artwork(thumb_path)
+                    if rc == 0 and os.path.isfile(preview_path) and os.path.getsize(preview_path) > 100:
+                        candidate["preview_path"] = preview_path
+                        preview_paths.append(preview_path)
+                        return candidate
+                    try:
+                        os.remove(preview_path)
+                    except OSError:
+                        pass
+                    return None
+
+                def start_image_search(query, kind, message):
+                    generation["value"] += 1
+                    this_generation = generation["value"]
+                    status.configure(text=message)
+                    for child in cards.winfo_children():
+                        child.destroy()
+
+                    def worker():
+                        try:
+                            log_from_worker = lambda message: self.after(
+                                0, lambda msg=message: self.append_log(msg)
+                            )
+                            candidates = search_online_image_candidates(
+                                query, log_from_worker, IMAGE_SEARCH_POOL
+                            )
+                            for item in candidates:
+                                item["artwork_kind"] = kind
+                            with ThreadPoolExecutor(max_workers=6) as pool:
+                                candidates = [
+                                    item for item in pool.map(prepare_one_preview, candidates) if item
+                                ]
+                            candidates = candidates[:IMAGE_SEARCH_LIMIT]
+                            if len(candidates) < IMAGE_SEARCH_LIMIT:
+                                self.after(0, lambda count=len(candidates): self.append_log(
+                                    f"  -> Only {count} usable {kind} image(s) were available."
+                                ))
+                            def deliver():
+                                if dialog.winfo_exists() and not completed["value"] and generation["value"] == this_generation:
+                                    show_candidates(candidates, kind)
+                            self.after(0, deliver)
+                        except Exception as exc:
+                            error_text = _describe_error(exc)
+                            def report():
+                                if dialog.winfo_exists() and not completed["value"] and generation["value"] == this_generation:
+                                    status.configure(text=f"Image search failed: {error_text}. Try another search, choose manually, or continue without artwork.")
+                            self.after(0, report)
+
+                    threading.Thread(target=worker, daemon=True).start()
+
+                def search_by_title():
+                    if completed["value"]:
+                        return
+                    start_image_search(title_query, "title", f"Searching for {title_query}…")
+
+                def search_by_album():
+                    if completed["value"]:
+                        return
+                    generation["value"] += 1
+                    this_generation = generation["value"]
+                    status.configure(text="Identifying the album in the music catalogue…")
+                    for child in cards.winfo_children():
+                        child.destroy()
+
+                    def is_current():
+                        return (dialog.winfo_exists() and not completed["value"]
+                                and generation["value"] == this_generation)
+
+                    def not_found():
+                        status.configure(
+                            text=(f"Could not identify the album for {title_query}. "
+                                  "Type the album name under 'Other search' and press Search.")
+                        )
+                        custom_query.set(f"{primary} ")
+                        custom_entry.focus_set()
+                        custom_entry.icursor("end")
+
+                    def worker():
+                        try:
+                            log_from_worker = lambda message: self.after(
+                                0, lambda msg=message: self.append_log(msg)
+                            )
+                            release = lookup_track_album(primary, track_title, log_from_worker)
+                        except Exception as exc:
+                            log_error = f"  -> Album lookup failed: {_describe_error(exc)}"
+                            self.after(0, lambda text=log_error: self.append_log(text))
+                            release = None
+
+                        def deliver():
+                            if not is_current():
+                                return
+                            if not release:
+                                not_found()
+                                return
+                            active_release["value"] = release
+                            release_type = "single" if release.get("release_type") == "single" else "album"
+                            start_image_search(
+                                release_image_search_query(release), "release",
+                                f"Identified {release_type}: {release['release_name']}. Searching for its cover…",
+                            )
+                        self.after(0, deliver)
+
+                    threading.Thread(target=worker, daemon=True).start()
+
+                def search_artist_only():
+                    if completed["value"]:
+                        return
+                    start_image_search(
+                        artist_image_search_query(primary), "artist",
+                        f"Searching for images of {primary}…",
+                    )
+
+                def search_custom(_event=None):
+                    query = custom_query.get().strip()
+                    if completed["value"] or not query:
+                        return
+                    start_image_search(query, "custom", f"Searching for {query}…")
+
+                def use_remembered_image():
+                    if completed["value"]:
+                        return
+                    self.append_log(f"  -> Using the remembered image for {primary}.")
+                    finish(cached_artist_path)
+
+                def choose_manual_artwork():
+                    if completed["value"]:
+                        return
+                    path = filedialog.askopenfilename(
+                        parent=dialog,
+                        title=f"Choose artwork for {track_title}",
+                        filetypes=[
+                            ("Artwork files", "*.jpg *.jpeg *.png"),
+                            ("JPEG", "*.jpg *.jpeg"),
+                            ("PNG", "*.png"),
+                        ],
+                    )
+                    if not path:
+                        return
+                    try:
+                        with open(path, "rb") as image_file:
+                            data = image_file.read(25_000_000)
+                    except OSError as exc:
+                        messagebox.showerror("Artwork error", f"Could not read the selected image:\n{exc}", parent=dialog)
+                        return
+                    if len(data) < 1024 or not (is_jpeg(data) or is_png(data)):
+                        messagebox.showerror("Invalid artwork", "Choose a valid JPEG or PNG image.", parent=dialog)
+                        return
+                    remember = messagebox.askyesnocancel(
+                        "Remember artist image",
+                        f"Remember this image for future tracks by {primary}?\n\n"
+                        "Yes: use it and remember it.\n"
+                        "No: use it for this track only.\n"
+                        "Cancel: do not use it.",
+                        parent=dialog,
+                    )
+                    if remember is None:
+                        return
+                    prepared = prepare_artist_artwork_file(self.ffmpeg_path, path, 500)
+                    if remember:
+                        saved = cache_manual_artist_artwork(primary, prepared, metadata={
+                            "selection_method": "local_file_and_user_confirmed",
+                            "artist": primary,
+                            "artist_confirmed_by_user": True,
+                        })
+                        if saved:
+                            self.append_log(f"  -> Image remembered for future tracks by {primary}.")
+                            if prepared != path:
+                                remove_temporary_artwork(prepared)
+                            finish(saved)
+                            return
+                        self.append_log("  ! Could not remember the image; using it for this track only.")
+                    else:
+                        self.append_log("  -> Manually selected artwork for this track only.")
+                    finish(prepared)
+
+                searches = ttk.Frame(footer)
+                searches.pack(fill="x", pady=(0, 8))
+                ttk.Label(searches, text="Search by:").pack(side="left", padx=(0, 8))
+                for text, command in (
+                    ("Artist - Title", search_by_title),
+                    ("Album", search_by_album),
+                    ("Artist only", search_artist_only),
+                ):
+                    ttk.Button(searches, text=text, command=command).pack(side="left", padx=(0, 8))
+
+                custom = ttk.Frame(footer)
+                custom.pack(fill="x", pady=(0, 8))
+                ttk.Label(custom, text="Other search:").pack(side="left", padx=(0, 8))
+                custom_query = tk.StringVar(master=dialog)
+                custom_entry = ttk.Entry(custom, textvariable=custom_query)
+                custom_entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
+                custom_entry.bind("<Return>", search_custom)
+                ttk.Button(custom, text="Search", command=search_custom).pack(side="left")
+
+                actions = ttk.Frame(footer)
+                actions.pack(fill="x")
+                if cached_artist_path and os.path.isfile(cached_artist_path):
+                    ttk.Button(
+                        actions, text="Use remembered artist image", command=use_remembered_image,
+                    ).pack(side="left", padx=(0, 8))
+                ttk.Button(
+                    actions, text="Choose manually…", command=choose_manual_artwork,
+                ).pack(side="left", padx=(0, 8))
+                ttk.Button(
+                    actions, text="Continue without artwork", command=lambda: finish(None),
+                ).pack(side="right")
+                dialog.protocol("WM_DELETE_WINDOW", lambda: finish(None))
+
+                search_by_title()
+                dialog.wait_visibility()
+                dialog.focus_set()
+            except Exception as exc:
+                result["error"] = str(exc)
+                try:
+                    if dialog and dialog.winfo_exists():
+                        dialog.destroy()
+                except tk.TclError:
+                    pass
+                finally:
+                    done.set()
+
+        try:
+            self.after(0, show_dialog)
+            done.wait()
+        except Exception as exc:
+            result["error"] = str(exc)
+            done.set()
+
+        if result.get("error"):
+            self.append_log(f"  ! Artwork search window failed: {result['error']}")
+            return None
+        return result.get("path")
+
+    # --------------------------------------------------------
     # ARTWORK USER PROMPT
     # --------------------------------------------------------
 
@@ -2756,19 +3028,37 @@ class App(tk.Tk):
                 return None
 
             if artist:
-                cached_path = cache_manual_artist_artwork(
-                    artist,
-                    manual_path
+                choice = messagebox.askyesnocancel(
+                    "Confirm artist artwork",
+                    f"Is this a correct representation for {artist}?\n\n"
+                    "Yes: use it and remember it for future tracks by this artist.\n"
+                    "No: use it only for this track.\n"
+                    "Cancel: do not use this image.",
+                    parent=self,
                 )
-                if cached_path:
-                    self.append_log(
-                        f"  -> Saved manual artwork for future files by: {artist}"
+                if choice is None:
+                    return None
+                prepared_path = prepare_artist_artwork_file(self.ffmpeg_path, manual_path, 500)
+                if choice is True:
+                    cached_path = cache_manual_artist_artwork(
+                        artist,
+                        prepared_path,
+                        metadata={"selection_method": "local_file_and_user_confirmed", "artist_confirmed_by_user": True},
                     )
+                    if cached_path:
+                        self.append_log(f"  -> Confirmed artist artwork saved for future tracks by: {artist} (max 500 px per side).")
+                    else:
+                        self.append_log("  ! Could not save artist artwork to the cache; using it for this track only.")
+                    if cached_path:
+                        if prepared_path != manual_path:
+                            remove_temporary_artwork(prepared_path)
+                        return cached_path
+                    if prepared_path != manual_path:
+                        return prepared_path
                 else:
-                    self.append_log(
-                        "  ! Could not save artwork to the artist cache; "
-                        "this selection will still be used for the current file."
-                    )
+                    self.append_log(f"  -> Using selected artwork for this track only (not cached for {artist}).")
+                    if prepared_path != manual_path:
+                        return prepared_path
 
             return manual_path
 
@@ -2982,8 +3272,8 @@ class App(tk.Tk):
 
                     self.append_log(
                         "  ! Fișierul va fi procesat, "
-                        "dar artwork automat nu poate "
-                        "fi căutat fără ARTIST + TITLE."
+                        "dar imaginile artistului nu pot fi căutate "
+                        "fără numele ARTIST."
                     )
 
                 else:
@@ -3003,63 +3293,39 @@ class App(tk.Tk):
                 artwork_path = None
 
                 if self.process_artwork_var.get():
-                    if (
-                        artist is not None
-                        and title is not None
-                    ):
-                        artwork_path = artist_artwork_cache_path(artist)
-                        if artwork_path:
-                            self.append_log(
-                                f"  -> Reusing saved manual artwork for artist: {artist}"
-                            )
-                        else:
-                            artwork_path = find_artwork(
-                                artist,
-                                title,
-                                self.append_log,
-                                source=self.artwork_source_var.get()
+                    if artist is not None:
+                        selected_source = self.artwork_source_var.get()
+                        cache_artist = primary_artist_name(artist)
+                        cached_artist_path = artist_artwork_cache_path(cache_artist)
+                        if selected_source != SRC_MANUAL:
+                            # "Artist - Title" is searched first. A remembered image
+                            # is offered in the dialog and used only if the user picks it.
+                            artwork_path = self.ask_track_artwork_via_search(
+                                cache_artist, title, cached_artist_path=cached_artist_path,
+                                full_artist=artist,
                             )
 
-                        if artwork_path is None:
-                            selected_source = self.artwork_source_var.get()
-                            self.append_log(
-                                "  ! No artwork was found automatically."
-                                if selected_source != SRC_MANUAL
-                                else "  -> Manual-only mode: waiting for manual artwork selection."
+                        if artwork_path is None and selected_source == SRC_MANUAL:
+                            self.append_log("  -> Manual-only mode: waiting for manual artwork selection.")
+                            artwork_path = self.ask_artwork_action(
+                                artist=cache_artist,
+                                reason=(
+                                    f"Artist: {artist}\n"
+                                    "Manual-only mode is active; online image search was not used."
+                                ),
+                                next_source=None
                             )
-                            tried = sources_covered_by(selected_source)
-                            while True:
-                                remaining = ([] if selected_source == SRC_MANUAL
-                                             else remaining_artwork_sources(tried))
-                                artwork_path = self.ask_artwork_action(
-                                    artist=artist,
-                                    reason=(
-                                        f"Artist: {artist}\n"
-                                        f"Title: {title}\n"
-                                        + ("Manual-only mode is active; online sources were not searched."
-                                           if selected_source == SRC_MANUAL
-                                           else f"Already tried: {', '.join(tried)}")
-                                    ),
-                                    next_source=remaining[0] if remaining else None
-                                )
-                                if artwork_path != ARTWORK_NEXT_SOURCE:
-                                    break
-                                name = remaining[0]
-                                tried.append(name)
-                                artwork_path = search_artwork_source(
-                                    name, artist, title, self.append_log
-                                )
-                                if artwork_path:
-                                    break
+                        elif artwork_path is None and selected_source != SRC_MANUAL:
+                            self.append_log(
+                                "  -> No image selected; continuing without artwork."
+                            )
                     else:
                         self.append_log(
-                            "  ! Automatic artwork search is not possible."
+                            "  ! Automatic artist-image search is not possible without ARTIST metadata."
                         )
                         artwork_path = self.ask_artwork_action(
                             artist=None,
-                            reason=(
-                                "Artist and title metadata are unavailable for this track."
-                            )
+                            reason="Artist metadata is unavailable for this track."
                         )
                 else:
                     self.append_log("  -> Artwork processing disabled.")

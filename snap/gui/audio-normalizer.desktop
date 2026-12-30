@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Audio Normalizer
-Comment=Normalize audio to LUFS and true-peak targets, convert audio to FLAC, WAV, MP3, AAC or OGG, add artist/title tags, and find or select cover artwork.
+Comment=Normalize audio to LUFS and true-peak targets, convert audio to FLAC, WAV, MP3, AAC or OGG, add artist/title tags, and find album or single covers, search by artist as a fallback, or select artwork manually.
 Exec=audio-normalizer
 Icon=${SNAP}/meta/gui/audio-normalizer.png
 Categories=AudioVideo;Audio;AudioVideoEditing;

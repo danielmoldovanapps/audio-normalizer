@@ -21,7 +21,7 @@ class AppStreamMetadataTests(unittest.TestCase):
         description = " ".join((p.text or "") for p in component.findall("description/p"))
         self.assertNotIn("Native audio loudness", description)
         self.assertIn("target LUFS loudness", description)
-        self.assertIn("album artwork", description)
+        self.assertIn("album, single and artist artwork", description)
 
 if __name__ == "__main__":
     unittest.main()

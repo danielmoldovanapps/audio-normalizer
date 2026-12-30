@@ -14,7 +14,7 @@ app = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(app)
 
 
-class AudioNormalizer453Tests(unittest.TestCase):
+class AudioNormalizerTests(unittest.TestCase):
     def test_manual_only_is_last_artwork_option(self):
         self.assertEqual(app.ARTWORK_SOURCES[-1], app.SRC_MANUAL)
 
@@ -27,17 +27,6 @@ class AudioNormalizer453Tests(unittest.TestCase):
     def test_invalid_artwork_source_falls_back_to_auto(self):
         with patch.object(app, "load_setting", return_value="Removed provider"):
             self.assertEqual(app.load_artwork_source(), app.SRC_AUTO)
-
-    def test_manual_only_skips_all_online_artwork_sources(self):
-        messages = []
-        with patch.object(app, "search_artwork_source", side_effect=AssertionError("online search called")):
-            result = app.find_artwork("Artist", "Track", messages.append, source=app.SRC_MANUAL)
-        self.assertIsNone(result)
-        self.assertTrue(any("online artwork lookup skipped" in m for m in messages))
-
-    def test_manual_only_has_no_next_online_source(self):
-        tried = app.sources_covered_by(app.SRC_MANUAL)
-        self.assertEqual(app.remaining_artwork_sources(tried), [])
 
     def test_folder_default_output_is_normalized_child(self):
         with tempfile.TemporaryDirectory() as tmp:

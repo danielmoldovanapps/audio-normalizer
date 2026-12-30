@@ -4,11 +4,11 @@
 """Build the .deb and optional AppImage. See README.md for supplied runtimes."""
 from pathlib import Path
 import argparse,shutil,subprocess,os,hashlib,struct
-VERSION='4.5.3'
+VERSION='4.5.5'
 APP_DESCRIPTION=(
     'Normalize music tracks to a target LUFS loudness and true-peak level. '
     'Convert between FLAC, WAV, MP3, AAC and OGG, edit artist and title tags, '
-    'and find or select album artwork.'
+    'and find or select album, single and artist artwork.'
 )
 APP_SUMMARY='Normalize audio loudness and convert formats'
 APPSTREAM_FILE='org.lufsnormalizer.LufsNormalizer.metainfo.xml'

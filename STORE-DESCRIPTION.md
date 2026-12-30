@@ -1,7 +1,1 @@
-Normalize audio loudness and convert formats
-
-Normalize music tracks to a target LUFS loudness and true-peak level. Convert between FLAC, WAV, MP3, AAC and OGG, edit artist and title tags, and find or select album artwork.
-
-Proudly made by Daniel Moldovan, aka [RO]Daniel, from Brasov-Romania.
-
-Voluntary donations support development. Contact: rodanielapps@yahoo.com.
+Normalize music tracks to a target LUFS loudness and true-peak level. Convert between FLAC, WAV, MP3, AAC and OGG, edit artist and title tags, and find or select album, single and artist artwork. The app first searches for artwork by "Artist - Title", then lets you search by album, by artist or by your own words, choose a local image or skip. A chosen image can be remembered for future tracks by the same artist.

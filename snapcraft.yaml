@@ -1,9 +1,9 @@
 name: audio-normalizer
 title: Audio Normalizer
-version: '4.5.3'
+version: '4.5.5'
 summary: Normalize audio loudness and convert formats
 description: |
-  Normalize music tracks to a target LUFS loudness and true-peak level. Convert between FLAC, WAV, MP3, AAC and OGG, edit artist and title tags, and find or select album artwork.
+  Normalize music tracks to a target LUFS loudness and true-peak level. Convert between FLAC, WAV, MP3, AAC and OGG, edit artist and title tags, and find or select album, single and artist artwork. Automatic artwork lookup first searches for artwork by Artist - Title, then lets you search by album, by artist or by your own words, choose a local image or skip.
 
   Proudly made by Daniel Moldovan, aka [RO]Daniel, from Brasov-Romania.
 license: GPL-3.0-only

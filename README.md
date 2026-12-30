@@ -1,9 +1,9 @@
-# Audio Normalizer 4.5.3
+# Audio Normalizer 4.5.5
 
 **Proudly made by Daniel Moldovan, aka [RO]Daniel, from Brasov-Romania.**  
 Contact: rodanielapps@yahoo.com
 
-Normalize music tracks to a target LUFS loudness and true-peak level. Convert between FLAC, WAV, MP3, AAC and OGG, edit artist and title tags, and find or select album artwork. The application is licensed under GPL-3.0-only.
+Normalize music tracks to a target LUFS loudness and true-peak level. Convert between FLAC, WAV, MP3, AAC and OGG, edit artist and title tags, and find or select album, single and artist artwork. The app first searches for artwork by "Artist - Title", then lets you search by album, by artist or by your own words, choose a local image or skip. The application is licensed under GPL-3.0-only.
 Donations are entirely optional:
 https://www.paypal.me/danielmoldovanapps
 
@@ -13,8 +13,7 @@ Source code, releases and issue tracking: https://github.com/danielmoldovanapps/
 
 ## Linux package names
 
-The public application name, Debian package, executable, desktop launcher and
-installed application directory are consistently **Audio Normalizer**:
+The public application name, Debian package, executable, desktop launcher and installed application directory are consistently **Audio Normalizer**:
 
 - Debian package: `audio-normalizer`
 - Command: `audio-normalizer`
@@ -24,7 +23,7 @@ installed application directory are consistently **Audio Normalizer**:
 Install on Debian or Ubuntu:
 
 ```sh
-sudo apt install ./audio-normalizer_4.5.3_all.deb
+sudo apt install ./audio-normalizer_4.5.5_all.deb
 ```
 
 The new Debian package declares `Conflicts` and `Replaces` for the previous
@@ -33,16 +32,14 @@ installation. User settings and manually selected artist artwork are migrated
 from the old `lufs-normalizer` configuration/cache directories to the new
 `audio-normalizer` directories without overwriting existing new-name files.
 
-## App Center metadata
+## AppStream metadata
 
 The Debian package ships AppStream metainfo with the application name, developer name, GPL-3.0-only license, concise description, desktop launcher ID and release version. A locally installed third-party .deb can still be marked as third-party by Ubuntu because the package is not being delivered from a trusted signed repository.
 
 ## Snap Store
 
 The Snap Store package name is `audio-normalizer`, matching the application
-command. This is a new public Snap Store listing; Snap Store will assign its
-revision numbers after each upload. The human-readable title is **Audio
-Normalizer**.
+command. The human-readable title is **Audio Normalizer**.
 
 See [SNAP-PUBLISH.md](SNAP-PUBLISH.md) for the Ubuntu build and upload steps.
 
@@ -83,20 +80,18 @@ system:
 ./AppRun
 ```
 
-## Release 4.5.3 changes
+## Artwork lookup
 
-- Artwork Auto mode explains that manual artwork can be added if no provider
-  finds a match.
-- Added a final **Manual only** artwork-source option.
-- Folder selection now defaults output to a `Normalized` subfolder inside the
-  selected input folder.
-- Added selection of multiple individual audio files, as well as folder input.
-- Updated version display and developer credit.
-- Standardized the app name and Linux package identifiers; added migration of
-  previous LUFS-Normalizer user settings and manual artwork cache.
+Automatic artwork lookup first searches for the complete "Artist - Title" taken from the file name. At any point you can search by album (the app first finds which album contains the song, using Apple's music catalogue and then MusicBrainz), by artist only, or type your own search; you can also choose a local image or continue without artwork. DuckDuckGo Images is tried first, followed by Openverse and Wikimedia Commons, to fill six preview slots. Any chosen image can be used for the current track only or remembered for the artist. A remembered image is offered for later tracks by the same artist and is applied only when you pick it.
 
-## Licensing
+## Release 4.5.5 changes
 
-The Audio Normalizer application code is **GPL-3.0-only**. See `LICENSE`,
-`COPYRIGHT` and `THIRD-PARTY-NOTICES.txt`. Third-party runtime and tool
-components retain their separate licenses.
+- Identify the track's album through Apple's music catalogue, with MusicBrainz as a second source.
+- Search DuckDuckGo Images using the identified release name and type, with Openverse and Wikimedia Commons as fallbacks.
+- Show up to six release-cover candidates in the app.
+- Offer artist-only search, manual selection and skip when no release cover is suitable.
+- Keep confirmed artist-photo caching separate from album/single cover artwork.
+
+## Automated builds
+
+The GitHub Actions workflow `.github/workflows/build.yml` builds the .deb, AppImage, Flatpak and Snap. Run it from the Actions tab, or push a `v*` tag to also create a draft release.
