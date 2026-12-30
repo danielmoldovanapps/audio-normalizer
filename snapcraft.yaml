@@ -39,6 +39,13 @@ parts:
     source: .
     stage-packages:
       - python3
+      - python3-minimal
+      - python3.12
+      - python3.12-minimal
+      - libpython3-stdlib
+      - libpython3.12-minimal
+      - libpython3.12-stdlib
+      - libpython3.12t64
       - python3-tk
       - ffmpeg
       - flac

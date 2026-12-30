@@ -49,6 +49,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y xvfb
           sudo snap install --dangerous "${{ steps.snap.outputs.snap }}"
+          ls -l /snap/audio-normalizer/current/usr/bin/python3* /snap/audio-normalizer/current/usr/bin/ff* /snap/audio-normalizer/current/usr/bin/metaflac || true
           snap run audio-normalizer --license >/dev/null
           snap run --shell audio-normalizer -c 'ffmpeg -version && ffprobe -version && metaflac --version'
           xvfb-run -a -f "$HOME/.Xauthority" snap run --shell audio-normalizer -c '"$SNAP/usr/bin/python3" -c "import tkinter; tkinter.Tk().destroy()"'
