@@ -20,6 +20,10 @@ issues: https://github.com/danielmoldovanapps/audio-normalizer/issues
 apps:
   audio-normalizer:
     command: bin/audio-normalizer
+    environment:
+      LD_LIBRARY_PATH: $SNAP/usr/lib/$CRAFT_ARCH_TRIPLET_BUILD_FOR/blas:$SNAP/usr/lib/$CRAFT_ARCH_TRIPLET_BUILD_FOR/lapack:$SNAP/usr/lib/$CRAFT_ARCH_TRIPLET_BUILD_FOR/pulseaudio:$SNAP/usr/lib/$CRAFT_ARCH_TRIPLET_BUILD_FOR:$SNAP/usr/lib:$LD_LIBRARY_PATH
+      TCL_LIBRARY: $SNAP/usr/share/tcltk/tcl8.6
+      TK_LIBRARY: $SNAP/usr/share/tcltk/tk8.6
     plugs:
       - home
       - removable-media
@@ -44,8 +48,6 @@ parts:
       - libxss1
       - xdg-utils
     override-build: |
-      craftctl default
-      find "$CRAFT_PART_INSTALL" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
       install -d "$CRAFT_PART_INSTALL/bin" \
         "$CRAFT_PART_INSTALL/usr/share/audio-normalizer/icons" \
         "$CRAFT_PART_INSTALL/usr/share/audio-normalizer/crypto-donations" \

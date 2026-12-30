@@ -44,6 +44,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: snapcore/action-build@v1
         id: snap
+      - name: Check that the Snap works
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb
+          sudo snap install --dangerous "${{ steps.snap.outputs.snap }}"
+          snap run audio-normalizer --license >/dev/null
+          snap run --shell audio-normalizer -c 'ffmpeg -version && ffprobe -version && metaflac --version'
+          xvfb-run -a -f "$HOME/.Xauthority" snap run --shell audio-normalizer -c '"$SNAP/usr/bin/python3" -c "import tkinter; tkinter.Tk().destroy()"'
       - uses: actions/upload-artifact@v4
         with:
           name: snap-package
