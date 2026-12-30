@@ -11,11 +11,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-tk ffmpeg flac libogg0 squashfs-tools xvfb desktop-file-utils
+          sudo apt-get install -y python3-tk ffmpeg flac libogg0 xvfb desktop-file-utils
       - name: Tests
         run: |
           for t in tests/test_*.py; do
@@ -29,42 +28,10 @@ jobs:
           xvfb-run -a /usr/bin/python3 tests/gui_smoke_test.py
       - name: Build .deb
         run: /usr/bin/python3 build.py --output out/deb
-      - name: Fetch bundled runtimes
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/ffmpeg" "$RUNNER_TEMP/flac/pkgs"
-          uv python install 3.12
-          FF=$(gh release view latest -R BtbN/FFmpeg-Builds --json assets -q '.assets[].name' \
-            | grep -E '^ffmpeg-n[0-9.]+-latest-linux64-gpl-[0-9.]+\.tar\.xz$' | sort -V | tail -n 1)
-          gh release download latest -R BtbN/FFmpeg-Builds -p "$FF" -D "$RUNNER_TEMP"
-          tar -xJf "$RUNNER_TEMP/$FF" -C "$RUNNER_TEMP/ffmpeg" --strip-components=1
-          cp "$RUNNER_TEMP/ffmpeg/bin/ffmpeg" "$RUNNER_TEMP/ffmpeg/bin/ffprobe" "$RUNNER_TEMP/ffmpeg/"
-          cp "$RUNNER_TEMP/ffmpeg/LICENSE.txt" "$RUNNER_TEMP/ffmpeg/GPLv3.txt"
-          (cd "$RUNNER_TEMP/flac/pkgs" && apt-get download flac libflac12t64)
-          for p in "$RUNNER_TEMP"/flac/pkgs/*.deb; do dpkg-deb -x "$p" "$RUNNER_TEMP/flac/root"; done
-          curl -fL -o "$RUNNER_TEMP/runtime-x86_64" \
-            https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
-      - name: Build AppImage
-        run: |
-          PY=$(readlink -f "$(uv python find --managed-python 3.12)")
-          /usr/bin/python3 build.py --output out/app \
-            --python-root "$(dirname "$(dirname "$PY")")" \
-            --ffmpeg-root "$RUNNER_TEMP/ffmpeg" \
-            --flac-root "$RUNNER_TEMP/flac/root" \
-            --appimage-runtime "$RUNNER_TEMP/runtime-x86_64"
-      - name: Check that the AppImage starts
-        run: |
-          out/app/*.AppImage --appimage-extract >/dev/null
-          squashfs-root/AppRun --license >/dev/null
-          ROOT="$PWD/squashfs-root/runtime/python"
-          PYTHONHOME="$ROOT" LD_LIBRARY_PATH="$ROOT/lib" \
-          TCL_LIBRARY="$ROOT/lib/tcl9.0" TK_LIBRARY="$ROOT/lib/tk9.0" \
-            xvfb-run -a "$ROOT/bin/python3" -c 'import tkinter; tkinter.Tk().destroy()'
       - name: Collect files
         run: |
           mkdir dist
-          cp out/deb/*.deb out/app/*.AppImage dist/
+          cp out/deb/*.deb dist/
       - uses: actions/upload-artifact@v4
         with:
           name: linux-packages
