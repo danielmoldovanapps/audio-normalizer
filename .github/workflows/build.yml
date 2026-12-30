@@ -30,11 +30,17 @@ jobs:
       - name: Build .deb
         run: /usr/bin/python3 build.py --output out/deb
       - name: Fetch bundled runtimes
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$RUNNER_TEMP/ffmpeg" "$RUNNER_TEMP/flac/pkgs"
           uv python install 3.12
-          curl -fL https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz \
-            | tar -xJ -C "$RUNNER_TEMP/ffmpeg" --strip-components=1
+          FF=$(gh release view latest -R BtbN/FFmpeg-Builds --json assets -q '.assets[].name' \
+            | grep -E '^ffmpeg-n[0-9.]+-latest-linux64-gpl-[0-9.]+\.tar\.xz$' | sort -V | tail -n 1)
+          gh release download latest -R BtbN/FFmpeg-Builds -p "$FF" -D "$RUNNER_TEMP"
+          tar -xJf "$RUNNER_TEMP/$FF" -C "$RUNNER_TEMP/ffmpeg" --strip-components=1
+          cp "$RUNNER_TEMP/ffmpeg/bin/ffmpeg" "$RUNNER_TEMP/ffmpeg/bin/ffprobe" "$RUNNER_TEMP/ffmpeg/"
+          cp "$RUNNER_TEMP/ffmpeg/LICENSE.txt" "$RUNNER_TEMP/ffmpeg/GPLv3.txt"
           (cd "$RUNNER_TEMP/flac/pkgs" && apt-get download flac libflac12t64)
           for p in "$RUNNER_TEMP"/flac/pkgs/*.deb; do dpkg-deb -x "$p" "$RUNNER_TEMP/flac/root"; done
           curl -fL -o "$RUNNER_TEMP/runtime-x86_64" \
