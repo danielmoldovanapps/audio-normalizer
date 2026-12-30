@@ -1780,7 +1780,7 @@ class App(tk.Tk):
         self.input_entry.grid(
             row=1,
             column=1,
-            sticky="we",
+            sticky="nswe",
             padx=8
         )
 
@@ -1830,7 +1830,7 @@ class App(tk.Tk):
         ).grid(
             row=2,
             column=1,
-            sticky="we",
+            sticky="nswe",
             padx=8
         )
 
